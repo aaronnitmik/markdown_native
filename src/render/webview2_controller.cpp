@@ -19,6 +19,7 @@
 #include <string>
 
 #include "WebView2.h"
+#include "npp/npp_plugin_api.h"
 #include "utils/log.h"
 #include "utils/str.h"
 #include "webview2_loader.h"
@@ -230,7 +231,14 @@ bool initWebview2(HWND /*parent*/, bool darkTheme, std::function<void(const std:
 
     g_messageHandler = std::move(onMessage);
     g_panelDark = darkTheme;
-    const HRESULT hr = g_createEnvironment(nullptr, nullptr, nullptr, &g_environmentHandler);
+    // MDN: explicit user data folder in the plugin config dir. The default
+    // (next to the host exe) is unwritable under Program Files — the whole
+    // environment creation fails with E_ACCESSDENIED there.
+    // Use the directory returned by NPPM_GETPLUGINSCONFIGDIR.
+    std::wstring userDataFolder = npp::pluginConfigDir() + L"\\WebView2";
+    CreateDirectoryW(npp::pluginConfigDir().c_str(), nullptr);
+    CreateDirectoryW(userDataFolder.c_str(), nullptr);
+    const HRESULT hr = g_createEnvironment(nullptr, userDataFolder.c_str(), nullptr, &g_environmentHandler);
     if (FAILED(hr)) {
         utils::Log::error("CreateCoreWebView2EnvironmentWithOptions failed");
         return false;
