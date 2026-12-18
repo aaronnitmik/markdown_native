@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.5.0 — 2026-12-19
+
+- Updated changed sections while typing and added preview timing diagnostics.
+
 ## 0.4.0 — 2026-12-19
 
 - Added Markdown source highlighting in Scintilla and fixed WebView2 startup under Program Files.
