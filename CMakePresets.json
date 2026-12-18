@@ -1,0 +1,61 @@
+{
+    "version": 6,
+    "cmakeMinimumRequired": { "major": 3, "minor": 24, "patch": 0 },
+    "configurePresets": [
+        {
+            "name": "win-base",
+            "hidden": true,
+            "generator": "Visual Studio 17 2022",
+            "binaryDir": "${sourceDir}/build/${presetName}",
+            "cacheVariables": {
+                "CMAKE_EXPORT_COMPILE_COMMANDS": true,
+                "MDN_BUILD_TESTS": false
+            },
+            "condition": {
+                "type": "equals",
+                "lhs": "${hostSystemName}",
+                "rhs": "Windows"
+            },
+            "vendor": { "microsoft.com/VisualStudioRP/CMake/1.0": { "intelliSenseMode": "windows-msvc-x64" } }
+        },
+        {
+            "name": "win-x64-debug",
+            "inherits": "win-base",
+            "displayName": "Windows x64 Debug",
+            "architecture": "x64"
+        },
+        {
+            "name": "win-x64-release",
+            "inherits": "win-base",
+            "displayName": "Windows x64 Release",
+            "architecture": "x64"
+        },
+        {
+            "name": "win-x86-debug",
+            "inherits": "win-base",
+            "displayName": "Windows x86 Debug",
+            "architecture": "Win32"
+        },
+        {
+            "name": "win-x86-release",
+            "inherits": "win-base",
+            "displayName": "Windows x86 Release",
+            "architecture": "Win32"
+        }
+    ],
+    "buildPresets": [
+        { "name": "win-x64-debug", "configurePreset": "win-x64-debug", "configuration": "Debug" },
+        { "name": "win-x64-release", "configurePreset": "win-x64-release", "configuration": "Release" },
+        { "name": "win-x86-debug", "configurePreset": "win-x86-debug", "configuration": "Debug" },
+        { "name": "win-x86-release", "configurePreset": "win-x86-release", "configuration": "Release" }
+    ],
+    "testPresets": [
+        {
+            "name": "win-x64-debug",
+            "configurePreset": "win-x64-debug",
+            "configuration": "Debug",
+            "output": { "outputOnFailure": true },
+            "execution": { "noTestsAction": "error", "stopOnFailure": false }
+        }
+    ]
+}

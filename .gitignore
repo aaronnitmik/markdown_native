@@ -1,0 +1,39 @@
+# Build trees
+build/
+out/
+
+# IDE
+.vs/
+.vscode/
+.idea/
+*.user
+*.suo
+*.aps
+
+# Node (preview bundle toolchain)
+node_modules/
+
+# Generated preview bundle (built by scripts/build_preview.ps1 / CMake)
+resources/preview/
+
+# Logs and local artifacts
+*.log
+*.tmp
+
+.npp-portable/
+acl-recovery/
+
+# Local tooling, credentials and diagnostic data
+[Aa][Gg][Ee][Nn][Tt][Ss].md
+.env
+.env.*
+!.env.example
+*.pem
+*.pfx
+*.p12
+*.key
+*.dmp
+*.mdmp
+*.pdb
+*.bundle
+MarkdownNative.ini

@@ -1,0 +1,20 @@
+# MarkdownNative C++ style: 4 spaces, 100 columns.
+BasedOnStyle: LLVM
+Standard: c++20
+ColumnLimit: 100
+IndentWidth: 4
+TabWidth: 4
+UseTab: Never
+AccessModifierOffset: -4
+PointerAlignment: Left
+AlignAfterOpenBracket: Align
+AllowShortFunctionsOnASingleLine: Inline
+AllowShortIfStatementsOnASingleLine: Never
+AlwaysBreakTemplateDeclarations: Yes
+BreakBeforeBraces: Attach
+DerivePointerAlignment: false
+IncludeBlocks: Preserve
+IndentCaseLabels: false
+NamespaceIndentation: None
+SortIncludes: CaseSensitive
+SpaceAfterCStyleCast: false

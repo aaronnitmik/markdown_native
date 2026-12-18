@@ -1,0 +1,175 @@
+cmake_minimum_required(VERSION 3.24)
+
+project(MarkdownNative
+    VERSION 0.1.0
+    DESCRIPTION "WYSIWYG Markdown editor plugin for Notepad++ (StackEdit core port)"
+    LANGUAGES CXX)
+
+# =============================================================================
+# Options
+# =============================================================================
+
+option(MDN_BUILD_TESTS "Build unit tests (requires GoogleTest; network on first configure)" ON)
+
+# =============================================================================
+# Global compile settings
+# =============================================================================
+
+set(CMAKE_CXX_STANDARD 20)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+set(CMAKE_CXX_EXTENSIONS OFF)
+
+if(NOT CMAKE_BUILD_TYPE AND NOT CMAKE_CONFIGURATION_TYPES)
+    set(CMAKE_BUILD_TYPE Debug CACHE STRING "Build type" FORCE)
+endif()
+
+# Vendored Notepad++ plugin interface headers.
+set(MDN_NPP_INCLUDE_DIR "${CMAKE_CURRENT_SOURCE_DIR}/third_party/npp" CACHE INTERNAL "")
+
+# Vendored WebView2 SDK headers.
+if(NOT DEFINED MDN_WEBVIEW2_INCLUDE_DIR)
+    # NOTE: envvar name has parentheses - must escape in CMake as $ENV{...} with
+    # the whole name in braces, or CMake parses "PROGRAMFILES" as the var name.
+    set(MDN_WEBVIEW2_VS_HINT "$ENV{PROGRAMFILES\(X86\)}/Microsoft Visual Studio/2022/Community/MSBuild/Microsoft/WebView2")
+    find_path(MDN_WEBVIEW2_INCLUDE_DIR WebView2.h
+        PATHS
+            "${CMAKE_CURRENT_SOURCE_DIR}/third_party/webview2/include"
+            "${MDN_WEBVIEW2_VS_HINT}"
+        NO_DEFAULT_PATH)
+    unset(MDN_WEBVIEW2_VS_HINT)
+endif()
+# Not a hard requirement at configure time: the render panel falls back to a
+# static "WebView2 SDK missing" message when headers are absent (MDN_HAS_WEBVIEW2).
+if(MDN_WEBVIEW2_INCLUDE_DIR)
+    message(STATUS "WebView2 SDK headers: ${MDN_WEBVIEW2_INCLUDE_DIR}")
+else()
+    message(WARNING "WebView2 SDK headers not found - the plugin will build WITHOUT the preview panel (static fallback only).")
+endif()
+
+# =============================================================================
+# Static assertions about the plugin ABI (fail fast at build time)
+# =============================================================================
+
+if(NOT EXISTS "${MDN_NPP_INCLUDE_DIR}/PluginInterface.h")
+    message(FATAL_ERROR "third_party/npp/PluginInterface.h is missing - vendor the Notepad++ headers first.")
+endif()
+
+# =============================================================================
+# Target: MarkdownNative (the plugin DLL)
+# =============================================================================
+
+set(MDN_PLUGIN_OUTPUT_NAME "MarkdownNative")
+
+add_library(MarkdownNative SHARED
+    src/main/dllmain.cpp
+    src/main/plugin.cpp
+    src/npp/npp_plugin_api.cpp
+    src/npp/doc_manager.cpp
+    src/render/preview_panel.cpp
+    src/render/webview2_loader.cpp
+    src/utils/str.cpp
+    src/utils/log.cpp
+    src/utils/debounce.cpp
+    src/markdown/section_split.cpp)
+
+set_target_properties(MarkdownNative PROPERTIES
+    OUTPUT_NAME ${MDN_PLUGIN_OUTPUT_NAME}
+    PREFIX ""                    # MarkdownNative.dll; no "lib" prefix
+    MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>") # static CRT
+
+# Compile flags (MSVC): strict diagnostics.
+target_compile_options(MarkdownNative PRIVATE
+    $<$<CXX_COMPILER_ID:MSVC>:/W4 /permissive- /utf-8 /Zc:preprocessor>)
+
+# Define for the resource script.
+target_compile_definitions(MarkdownNative PRIVATE MDN_EXPORTS)
+
+target_include_directories(MarkdownNative PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/src
+    ${MDN_NPP_INCLUDE_DIR})
+
+if(MDN_WEBVIEW2_INCLUDE_DIR)
+    target_include_directories(MarkdownNative PRIVATE ${MDN_WEBVIEW2_INCLUDE_DIR})
+    target_compile_definitions(MarkdownNative PRIVATE MDN_HAS_WEBVIEW2=1)
+endif()
+
+# Static runtime for a distributable plugin is already set on the
+# MarkdownNative target; tests keep the default runtime to link against the
+# prebuilt googletest from the local tree.
+
+# Version resource.
+if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/resources/MarkdownNative.rc")
+    target_sources(MarkdownNative PRIVATE resources/MarkdownNative.rc)
+    target_include_directories(MarkdownNative PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/resources)
+endif()
+
+# =============================================================================
+# Preview bundle (Node/esbuild, preview/ → resources/preview/) — optional at M0
+# =============================================================================
+
+# CMake target that builds the preview bundle when Node is available.
+# M0 preview panel loads static HTML; the real bundle arrives with M1.
+find_program(MDN_NODE_EXE node)
+if(MDN_NODE_EXE)
+    message(STATUS "Node found: ${MDN_NODE_EXE} - preview bundle target enabled")
+    add_custom_target(preview_bundle
+        COMMAND ${MDN_NODE_EXE} --version
+        WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}
+        COMMENT "Placeholder for the M1 preview bundle (preview/ toolchain)")
+else()
+    message(WARNING "Node not found - preview bundle will be skipped (static preview HTML only).")
+endif()
+
+# Sources shared with tests (pure logic, no Notepad++ interop).
+add_library(mdn_core STATIC
+    src/utils/str.cpp
+    src/utils/log.cpp
+    src/utils/debounce.cpp
+    src/markdown/section_split.cpp)
+target_include_directories(mdn_core PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/src)
+target_compile_options(mdn_core PRIVATE $<$<CXX_COMPILER_ID:MSVC>:/W4 /permissive- /utf-8>)
+
+# =============================================================================
+# Deployment helper
+# =============================================================================
+
+# The `dev_install` target copies the built DLL (and WebView2Loader.dll) to a
+# local Notepad++ installation. Prefer scripts/dev_install.ps1 in daily work.
+find_program(MDN_NPP_EXE notepad++)
+if(MDN_NPP_EXE)
+    message(STATUS "Notepad++ found: ${MDN_NPP_EXE}")
+endif()
+
+# =============================================================================
+# Tests (GoogleTest, FetchContent — optional in offline environments)
+# =============================================================================
+
+if(MDN_BUILD_TESTS)
+    include(FetchContent)
+    # Offline fallback: MDN_GTEST_SOURCE_DIR pointing at a local googletest tree
+    # (e.g. a vendored contrib copy). Takes precedence over the network fetch.
+    if(DEFINED MDN_GTEST_SOURCE_DIR AND EXISTS "${MDN_GTEST_SOURCE_DIR}/CMakeLists.txt")
+        message(STATUS "Using local googletest tree: ${MDN_GTEST_SOURCE_DIR}")
+        add_subdirectory(${MDN_GTEST_SOURCE_DIR} ${CMAKE_BINARY_DIR}/googletest-build
+            EXCLUDE_FROM_ALL)
+    else()
+        message(STATUS "Fetching googletest v1.14.0 (network required on first configure)")
+        FetchContent_Declare(googletest
+            GIT_REPOSITORY https://github.com/google/googletest.git
+            GIT_TAG v1.14.0)
+        FetchContent_MakeAvailable(googletest)
+    endif()
+
+    enable_testing()
+
+    add_executable(mdn_tests
+        tests/cpp/test_str.cpp
+        tests/cpp/test_sections.cpp
+        tests/cpp/test_debounce.cpp)
+    target_link_libraries(mdn_tests PRIVATE mdn_core gtest_main)
+    target_compile_options(mdn_tests PRIVATE $<$<CXX_COMPILER_ID:MSVC>:/W4 /permissive- /utf-8>)
+    target_compile_definitions(mdn_tests PRIVATE MDN_TESTING)
+
+    include(GoogleTest)
+    gtest_discover_tests(mdn_tests)
+endif()

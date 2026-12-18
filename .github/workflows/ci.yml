@@ -1,0 +1,37 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    strategy:
+      matrix:
+        include:
+          - { arch: x64, preset: win-x64-debug }
+          - { arch: x86, preset: win-x86-debug }
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Configure (cmake preset)
+        run: cmake --preset ${{ matrix.preset }}
+
+      - name: Build
+        run: cmake --build --preset ${{ matrix.preset }} --config Debug
+
+      - name: Tests (ctest)
+        run: ctest --preset ${{ matrix.preset }} -C Debug
+        # M0: tests are optional offline; CI has network and builds them.
+
+      - name: Package artifact
+        run: cmake --build --preset ${{ matrix.preset }} --target package
+        continue-on-error: true # `package` target lands with M1
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: MarkdownNative-${{ matrix.arch }}
+          path: build/${{ matrix.preset }}/MarkdownNative.dll
