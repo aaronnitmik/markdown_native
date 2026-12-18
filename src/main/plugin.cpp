@@ -8,6 +8,7 @@
 #include "Notepad_plus_msgs.h"
 #include "Scintilla.h"
 #include "npp/npp_plugin_api.h"
+#include "highlight/editor_highlight.h"
 #include "render/content_pipeline.h"
 #include "render/preview_panel.h"
 #include "utils/log.h"
@@ -116,6 +117,7 @@ extern "C" __declspec(dllexport) void beNotified(SCNotification* notify) {
             const BOOL dark = static_cast<BOOL>(
                 mn::npp::nppSend(NPPM_ISDARKMODEENABLED, 0, 0));
             mn::render::applyDarkMode(dark == TRUE);
+            mn::highlight::refreshPalette();
             break;
         }
         case NPPN_BUFFERACTIVATED:
@@ -123,6 +125,14 @@ extern "C" __declspec(dllexport) void beNotified(SCNotification* notify) {
             if (mn::npp::isMarkdownBuffer()) {
                 mn::render::contentPipelinePushDocument(true);
             }
+            // M5 (ADR-0002): style the markdown source in the editor.
+            mn::highlight::restyleDocument();
+            break;
+        case NPPN_WORDSTYLESUPDATED:
+            mn::highlight::refreshPalette();
+            break;
+        case NPPN_LANGCHANGED:
+            mn::highlight::restyleDocument();
             break;
         case NPPN_GLOBALMODIFIED:
             // MDN: Replace All in N++ ≥ 8.6.5 doesn't produce SCN_MODIFIED
@@ -137,6 +147,10 @@ extern "C" __declspec(dllexport) void beNotified(SCNotification* notify) {
             if ((notify->modificationType & (SC_MOD_INSERTTEXT | SC_MOD_DELETETEXT)) != 0 &&
                 mn::npp::isMarkdownBuffer()) {
                 mn::render::contentPipelineOnEditorChanged();
+                // M5: restyle after each edit — cheap single-pass scanner
+                // (docs ≤ the 2 MB render limit; the preview debounce gives
+                // the same cadence as StackEdit's typing feedback).
+                mn::highlight::restyleDocument();
             }
             break;
         case NPPN_SHUTDOWN:

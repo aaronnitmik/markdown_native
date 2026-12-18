@@ -9,7 +9,7 @@
             "binaryDir": "${sourceDir}/build/${presetName}",
             "cacheVariables": {
                 "CMAKE_EXPORT_COMPILE_COMMANDS": true,
-                "MDN_BUILD_TESTS": false
+                "MDN_BUILD_TESTS": true
             },
             "condition": {
                 "type": "equals",

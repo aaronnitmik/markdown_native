@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.4.0 — 2026-12-19
+
+- Added Markdown source highlighting in Scintilla and fixed WebView2 startup under Program Files.
+
 ## 0.3.0 — 2026-12-19
 
 - Connected the markdown-it renderer to the docked WebView2 panel.

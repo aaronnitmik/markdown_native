@@ -69,6 +69,8 @@ add_library(MarkdownNative SHARED
     src/render/preview_panel.cpp
     src/render/webview2_controller.cpp
     src/render/webview2_loader.cpp
+    src/highlight/editor_highlight.cpp
+    src/highlight/markdown_styler.cpp
     src/utils/str.cpp
     src/utils/log.cpp
     src/utils/debounce.cpp
@@ -141,7 +143,8 @@ add_library(mdn_core STATIC
     src/utils/str.cpp
     src/utils/log.cpp
     src/utils/debounce.cpp
-    src/markdown/section_split.cpp)
+    src/markdown/section_split.cpp
+    src/highlight/markdown_styler.cpp)
 target_include_directories(mdn_core PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/src)
 target_compile_options(mdn_core PRIVATE $<$<CXX_COMPILER_ID:MSVC>:/W4 /permissive- /utf-8>)
 
@@ -181,7 +184,8 @@ if(MDN_BUILD_TESTS)
     add_executable(mdn_tests
         tests/cpp/test_str.cpp
         tests/cpp/test_sections.cpp
-        tests/cpp/test_debounce.cpp)
+        tests/cpp/test_debounce.cpp
+        tests/cpp/test_markdown_styler.cpp)
     target_link_libraries(mdn_tests PRIVATE mdn_core gtest_main)
     target_compile_options(mdn_tests PRIVATE $<$<CXX_COMPILER_ID:MSVC>:/W4 /permissive- /utf-8>)
     target_compile_definitions(mdn_tests PRIVATE MDN_TESTING)
