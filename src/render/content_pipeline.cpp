@@ -16,6 +16,8 @@
 #include "webview2_controller.h"
 
 namespace mn::render {
+// MDN: preview panel window (timer pump host); declared in preview_panel.h.
+HWND previewWindowHandle();
 namespace {
 
 // Timer pump for the debounce (16 ms tick — finer than the 10 ms quiet
@@ -26,6 +28,7 @@ constexpr UINT kTimerIntervalMs = 16;
 bool g_started = false;
 bool g_pageReady = false; // set by the NavigationCompleted callback
 std::string g_pendingJson; // content waiting for the page to boot
+ULONGLONG g_lastEditorChangeMs = 0; // WYSIWYG budget: start of the RTT window
 
 // MDN: SCI_GETTEXT into a std::string. Adds the trailing NUL; we cut it.
 // npp::sciSend targets the active Scintilla view (npp_plugin_api.h).
@@ -76,6 +79,7 @@ void pushTextToPreview() {
     // draw when hidden, and the first paint is ready when the panel is shown.
     // Checking g_visible here breaks external NPPM_DMMSHOW (the flag only
     // tracks our own toggle command).
+    const ULONGLONG pushStartedMs = GetTickCount64();
     const std::string text = readDocumentText();
     if (text.empty() && g_pageReady) {
         return; // empty document + page already shows it
@@ -108,6 +112,16 @@ void pushTextToPreview() {
         return;
     }
     postJsonToPreview(json);
+    // MDN: WYSIWYG budget (DoD §15.3): the C++-side leg is debounce wait +
+    // text snapshot + section split + JSON build + post. The JS renderMs
+    // rides sectionsChanged back; this line closes the C++ half of the RTT.
+    const ULONGLONG sinceEditor = (g_lastEditorChangeMs != 0)
+                                       ? (pushStartedMs - g_lastEditorChangeMs)
+                                       : 0;
+    utils::Log::info("budget cpp-leg: debounceWaitMs=" +
+                     std::to_string(sinceEditor) + " buildMs=" +
+                     std::to_string(GetTickCount64() - pushStartedMs) +
+                     " textBytes=" + std::to_string(text.size()));
 }
 
 utils::Debounce g_debounce(kEditorChangeDebounceMs, [] { pushTextToPreview(); });
@@ -115,6 +129,9 @@ utils::Debounce g_debounce(kEditorChangeDebounceMs, [] { pushTextToPreview(); })
 void CALLBACK timerProc(HWND, UINT, UINT_PTR id, DWORD) {
     if (id != kTimerId) {
         return;
+    }
+    if (g_debounce.pending()) {
+        utils::Log::info("timer tick: debounce pending");
     }
     g_debounce.tick();
 }
@@ -126,7 +143,16 @@ void contentPipelineStart() {
         return;
     }
     g_started = true;
-    SetTimer(nullptr, kTimerId, kTimerIntervalMs, timerProc);
+    // MDN: NULL-window timers only fire when the caller thread pumps messages
+    // through DispatchMessage; in N++'s UI thread that proved unreliable
+    // (observed live: TimerProc never invoked after SCN_MODIFIED bursts).
+    // A window-attached timer on our preview panel is delivered by the panel's
+    // message loop instead — WM_TIMER to previewWindowHandle().
+    const HWND pump = previewWindowHandle() != nullptr ? previewWindowHandle()
+                                                       : npp::g_nppData._nppHandle;
+    const UINT_PTR installed = SetTimer(pump, kTimerId, kTimerIntervalMs, timerProc);
+    utils::Log::info(std::string("pipeline started; timer installed=") +
+                     (installed ? "ok" : "FAILED"));
 }
 
 void contentPipelineStop() {
@@ -134,13 +160,17 @@ void contentPipelineStop() {
         return;
     }
     g_started = false;
-    KillTimer(nullptr, kTimerId);
+    const HWND pump = previewWindowHandle() != nullptr ? previewWindowHandle()
+                                                       : npp::g_nppData._nppHandle;
+    KillTimer(pump, kTimerId);
+    utils::Log::info("pipeline stopped; timer killed");
 }
 
 void contentPipelineOnEditorChanged() {
     if (!g_started) {
         return;
     }
+    g_lastEditorChangeMs = GetTickCount64();
     utils::Log::info("editor changed -> debounce armed");
     g_debounce.call();
 }

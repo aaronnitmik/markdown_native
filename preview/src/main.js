@@ -64,6 +64,12 @@ function emitSectionsChanged() {
     words: (text.match(/\S+/g) || []).length,
     paragraphs: state.container.querySelectorAll('p').length,
   };
+  // MDN: budget fields ride the sectionsChanged message (consumed by the
+  // C++ side for the DoD §15.3 log line; harmless for older hosts).
+  if (state.lastRenderMs !== undefined) {
+    previewStats.renderMs = state.lastRenderMs;
+    previewStats.rttMs = state.lastRttMs;
+  }
   state.bridge.postMessage(
     JSON.stringify(coreMessages.sectionsChanged({ sections, toc, previewStats })),
   );
@@ -72,10 +78,18 @@ function emitSectionsChanged() {
 const debouncedEmitSections = debounce(emitSectionsChanged, kMeasureDebounceMs);
 
 function scheduleRender(text, sections, instant) {
+  const sentAt = performance.now();
   const updates = diffSections(sections, state.sectionsState);
-  applySectionUpdates(state.container, updates, state.preset).then((newState) => {
+  applySectionUpdates(state.container, updates, state.preset, (m) => {
+    // MDN: WYSIWYG budget metric (keystroke → paint ≤ 100 ms).
+    // Reported back to C++ with sectionsChanged; C++ adds the C++-side
+    // (debounce + JSON + PostWebMessageAsJson) leg and logs the full RTT.
+    state.lastRenderMs = m.renderMs;
+    state.lastRenderSections = m.sections;
+  }).then((newState) => {
     state.sectionsState = newState;
     state.lastRefreshAt = performance.now();
+    state.lastRttMs = Math.round(performance.now() - sentAt);
     if (instant) emitSectionsChanged();
     else debouncedEmitSections();
   });

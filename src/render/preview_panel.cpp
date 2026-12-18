@@ -47,6 +47,20 @@ void onPreviewMessage(const std::string& json) {
     // M1: parse-free fast paths — the full JSON protocol wiring arrives with
     // the C++ command layer. Log for now; taskToggle/linkClick handled M2+.
     utils::Log::info("preview message: " + json.substr(0, 200));
+    // MDN: WYSIWYG budget (DoD §15.3) — pull renderMs/rttMs out of the
+    // sectionsChanged stats without a full JSON parser: the fields ride
+    // at the tail of the message (previewStats object).
+    const size_t statsPos = json.find("\"previewStats\"");
+    if (statsPos != std::string::npos) {
+        const size_t renderPos = json.find("\"renderMs\":", statsPos);
+        const size_t rttPos = json.find("\"rttMs\":", statsPos);
+        if (renderPos != std::string::npos && rttPos != std::string::npos) {
+            const int renderMs = atoi(json.c_str() + renderPos + 11);
+            const int rttMs = atoi(json.c_str() + rttPos + 8);
+            utils::Log::info("WYSIWYG budget: renderMs=" + std::to_string(renderMs) +
+                             " rttMs=" + std::to_string(rttMs));
+        }
+    }
 }
 
 void tryInitWebview2() {

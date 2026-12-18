@@ -27,7 +27,10 @@ endif()
 set(MDN_NPP_INCLUDE_DIR "${CMAKE_CURRENT_SOURCE_DIR}/third_party/npp" CACHE INTERNAL "")
 
 # Vendored WebView2 SDK headers.
-if(NOT DEFINED MDN_WEBVIEW2_INCLUDE_DIR)
+# MDN: retry the find when the cached value is NOTFOUND — `if(NOT DEFINED …)`
+# kept a stale NOTFOUND forever when the first configure ran before the
+# headers were vendored (broke win-x64-release until manually overridden).
+if(NOT MDN_WEBVIEW2_INCLUDE_DIR)
     # NOTE: envvar name has parentheses - must escape in CMake as $ENV{...} with
     # the whole name in braces, or CMake parses "PROGRAMFILES" as the var name.
     set(MDN_WEBVIEW2_VS_HINT "$ENV{PROGRAMFILES\(X86\)}/Microsoft Visual Studio/2022/Community/MSBuild/Microsoft/WebView2")

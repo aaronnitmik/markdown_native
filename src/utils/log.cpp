@@ -46,8 +46,10 @@ void Log::write(Level level, const std::string& msg) {
     SYSTEMTIME st{};
     GetLocalTime(&st);
     char header[64]{};
-    const int headerLen = snprintf(header, sizeof(header), "[%04u-%02u-%02u %02u:%02u:%02u] %s: ",
-                                   st.wYear, st.wMonth, st.wDay, st.wHour, st.wMinute, st.wSecond, tag);
+    const int headerLen = snprintf(header, sizeof(header),
+                                   "[%04u-%02u-%02u %02u:%02u:%02u.%03u] %s: ",
+                                   st.wYear, st.wMonth, st.wDay, st.wHour, st.wMinute,
+                                   st.wSecond, st.wMilliseconds, tag);
     if (headerLen <= 0) {
         return;
     }

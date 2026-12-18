@@ -62,7 +62,10 @@ export function diffSections(sections, previousState) {
 // MDN: apply updates to the preview DOM. Sections render as
 // div.mdn-section siblings inside #mdn-preview-content (mirrors StackEdit's
 // div.cl-preview-section).
-export function applySectionUpdates(container, updates, presetName) {
+// `measure` (optional): called with {renderMs, sections} once all updates
+// have been applied — the WYSIWYG budget metric (≤100 ms).
+export function applySectionUpdates(container, updates, presetName, measure) {
+  const startedAt = performance.now();
   const renderPromises = [];
   for (const update of updates) {
     if (update.removed) {
@@ -87,6 +90,9 @@ export function applySectionUpdates(container, updates, presetName) {
   return Promise.all(renderPromises).then((results) => {
     const newState = new Map();
     for (const r of results) newState.set(r.sectionId, r);
+    if (measure) {
+      measure({ renderMs: Math.round(performance.now() - startedAt), sections: results.length });
+    }
     return newState;
   });
 }
