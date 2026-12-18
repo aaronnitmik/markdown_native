@@ -1,0 +1,81 @@
+<!DOCTYPE html>
+<!-- MDN: WebView2 host page for the MarkdownNative preview.
+     Loads the esbuild bundle (resources/preview/mdn-preview.js) and exposes
+     chrome.webview JSON messaging to it. -->
+<html lang="en" data-theme="light">
+<head>
+<meta charset="utf-8">
+<title>MarkdownNative Preview</title>
+<style>
+  /* MDN: StackEdit design tokens: preview bg #f3f3f3/#252525,
+     base font 18px, text width 990/910/830px. */
+  :root { --bg: #f3f3f3; --fg: #333; --border: #ddd; }
+  html[data-theme="dark"] { --bg: #252525; --fg: #ddd; --border: #444; }
+  html, body { margin: 0; padding: 0; background: var(--bg); color: var(--fg); }
+  body {
+    font-family: "Segoe UI", system-ui, sans-serif;
+    font-size: 17px;
+    line-height: 1.6;
+  }
+  #mdn-preview-content {
+    max-width: 990px;
+    margin: 0 auto;
+    padding: 24px 32px 96px;
+  }
+  @media (max-width: 1100px) { #mdn-preview-content { max-width: 910px; } }
+  @media (max-width: 950px)  { #mdn-preview-content { max-width: 830px; } }
+  .mdn-section { margin: 0; }
+  .mdn-section img { max-width: 100%; }
+  .mdn-section table { border-collapse: collapse; }
+  .mdn-section th, .mdn-section td { border: 1px solid var(--border); padding: 4px 10px; }
+  .mdn-section code { background: rgba(127,127,127,.15); border-radius: 3px; padding: 0 4px; }
+  .mdn-section pre { background: rgba(127,127,127,.12); border-radius: 4px; padding: 10px; overflow-x: auto; }
+  .mdn-section pre code { background: none; padding: 0; }
+  .mdn-section blockquote { border-left: 3px solid var(--border); margin-left: 0; padding-left: 16px; color: color-mix(in srgb, var(--fg) 70%, var(--bg)); }
+  .mdn-task { display: flex; gap: 8px; align-items: baseline; }
+  .mdn-task input[type=checkbox] { margin: 0; }
+  #mdn-status {
+    position: fixed; bottom: 0; left: 0; right: 0; height: 20px;
+    background: #007acc; color: #fff; font-size: 12px;
+    display: flex; align-items: center; padding: 0 12px; gap: 16px;
+    white-space: nowrap; overflow: hidden;
+  }
+</style>
+</head>
+<body>
+<div id="mdn-preview-content"></div>
+<div id="mdn-status">
+  <span id="mdn-status-md">Markdown</span>
+  <span id="mdn-status-html">HTML</span>
+</div>
+<script src="mdn-preview.js"></script>
+<script>
+  // MDN: bridge for the core — chrome.webview in WebView2, console fallback
+  // for local debugging (file:// open in a normal browser).
+  const bridge = {
+    postMessage(json) {
+      if (window.chrome && chrome.webview) {
+        chrome.webview.postMessage(json);
+      } else {
+        console.log('[mdn-preview]', json);
+      }
+    },
+  };
+  // MDN: default theme light; the host sends setTheme via WebMessage after
+  // boot. prefers-color-scheme is respected when no message has arrived yet.
+  if (window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches) {
+    document.documentElement.dataset.theme = 'dark';
+  }
+  const api = window.mdnPreview.boot(document.getElementById('mdn-preview-content'), bridge, {
+    theme: document.documentElement.dataset.theme,
+  });
+  // MDN: status bar update hook (StackEdit StatusBar behavior).
+  window.mdnPreviewStatus = (mdText, htmlStats) => {
+    const md = document.getElementById('mdn-status-md');
+    const html = document.getElementById('mdn-status-html');
+    if (md && mdText) md.textContent = mdText;
+    if (html && htmlStats) html.textContent = htmlStats;
+  };
+</script>
+</body>
+</html>

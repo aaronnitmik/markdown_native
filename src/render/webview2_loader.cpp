@@ -54,4 +54,8 @@ HMODULE pluginModuleHandle() {
     return reinterpret_cast<HMODULE>(&__ImageBase);
 }
 
+HMODULE webview2LoaderModule() {
+    return g_loaderDll;
+}
+
 } // namespace mn::render

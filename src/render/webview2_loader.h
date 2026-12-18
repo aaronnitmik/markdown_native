@@ -36,6 +36,9 @@ enum class LoaderResult {
 // Loads WebView2Loader.dll from the plugin directory. Thread-safe; call once.
 LoaderResult loadWebView2Loader();
 
+// MDN: module handle after a successful loadWebView2Loader (null before).
+HMODULE webview2LoaderModule();
+
 // Directory containing MarkdownNative.dll (the plugin install dir).
 std::wstring pluginDllDirectory();
 

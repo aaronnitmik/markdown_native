@@ -66,6 +66,7 @@ add_library(MarkdownNative SHARED
     src/npp/npp_plugin_api.cpp
     src/npp/doc_manager.cpp
     src/render/preview_panel.cpp
+    src/render/webview2_controller.cpp
     src/render/webview2_loader.cpp
     src/utils/str.cpp
     src/utils/log.cpp
@@ -91,6 +92,20 @@ target_include_directories(MarkdownNative PRIVATE
 if(MDN_WEBVIEW2_INCLUDE_DIR)
     target_include_directories(MarkdownNative PRIVATE ${MDN_WEBVIEW2_INCLUDE_DIR})
     target_compile_definitions(MarkdownNative PRIVATE MDN_HAS_WEBVIEW2=1)
+    # MDN: WebView2.h includes EventToken.h from the Windows SDK winrt layer.
+    if(WIN32)
+        get_filename_component(_win_sdk_root
+            "[HKEY_LOCAL_MACHINE\\SOFTWARE\\Microsoft\\Windows Kits\\Installed Roots;KitsRoot10]" REALPATH)
+        file(GLOB _win_sdk_versions RELATIVE "${_win_sdk_root}" "${_win_sdk_root}/Include/*")
+        list(SORT _win_sdk_versions ORDER DESCENDING)
+        list(GET _win_sdk_versions 0 _win_sdk_latest)
+        target_include_directories(MarkdownNative PRIVATE
+            "${_win_sdk_root}/Include/${_win_sdk_latest}/winrt"
+            "${_win_sdk_root}/Include/${_win_sdk_latest}/cppwinrt")
+        unset(_win_sdk_root)
+        unset(_win_sdk_versions)
+        unset(_win_sdk_latest)
+    endif()
 endif()
 
 # Static runtime for a distributable plugin is already set on the

@@ -1,0 +1,31 @@
+// MarkdownNative — WebView2 preview controller interface (M1).
+// Implemented only when MDN_HAS_WEBVIEW2 is defined (vendored SDK headers);
+// preview_panel.cpp falls back to the static surface otherwise.
+#pragma once
+
+#include <windows.h>
+
+#include <functional>
+#include <string>
+
+namespace mn::render {
+
+// Creates the WebView2 environment + controller for the panel window.
+// onMessage receives raw JSON strings posted from JS (WebMessageReceived).
+// Returns false when the loader DLL or the runtime is unavailable.
+bool initWebview2(HWND parent, bool darkTheme,
+                  std::function<void(const std::string&)> onMessage);
+
+// Keeps the WebView2 bounds in sync with the panel size.
+void resizeWebview2(int width, int height);
+
+// Posts a JSON message to the preview page (PostWebMessageAsJson).
+void postJsonToPreview(const std::string& json);
+
+// Releases the controller/environment (NPPN_SHUTDOWN).
+void destroyWebview2();
+
+// MDN: panel registration for the controller layer (called before init).
+void setPanelHandleForController(HWND handle, std::wstring hostDir, bool darkTheme);
+
+} // namespace mn::render

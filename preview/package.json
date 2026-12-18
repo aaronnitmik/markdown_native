@@ -1,0 +1,26 @@
+{
+    "name":  "mdn-preview",
+    "version":  "0.2.0",
+    "private":  true,
+    "description":  "MarkdownNative preview core (StackEdit display engine port)",
+    "type":  "module",
+    "scripts":  {
+                    "build":  "node esbuild.config.mjs",
+                    "test":  "node --test test/golden.test.js test/sections.test.js"
+                },
+    "dependencies":  {
+                         "diff-match-patch":  "1.0.4",
+                         "markdown-it":  "8.4.1",
+                         "markdown-it-abbr":  "1.0.4",
+                         "markdown-it-deflist":  "2.0.3",
+                         "markdown-it-emoji":  "1.4.0",
+                         "markdown-it-footnote":  "3.0.1",
+                         "markdown-it-mark":  "2.0.0",
+                         "markdown-it-sub":  "1.0.0",
+                         "markdown-it-sup":  "1.0.0",
+                         "punycode":  "1.4.1"
+                     },
+    "devDependencies":  {
+                            "esbuild":  "0.24.0"
+                        }
+}

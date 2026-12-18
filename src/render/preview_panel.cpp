@@ -9,6 +9,7 @@
 #include "npp/npp_plugin_api.h"
 #include "utils/log.h"
 #include "utils/str.h"
+#include "webview2_controller.h"
 #include "webview2_loader.h"
 
 namespace mn::render {
@@ -20,6 +21,7 @@ constexpr wchar_t kPanelTitle[] = L"MarkdownNative Preview";
 HWND g_panel = nullptr;
 bool g_visible = false;
 bool g_dark = false;
+bool g_webviewReady = false;
 
 void paintFallback(HDC hdc, const RECT& rc) {
     // Simple themed fallback surface (also used when WebView2 is unavailable).
@@ -31,8 +33,37 @@ void paintFallback(HDC hdc, const RECT& rc) {
     const RECT textRect{rc.left + 16, rc.top + 12, rc.right - 16, rc.bottom - 12};
     // MDN: DrawTextW needs a mutable LPRECT; our copy is local, const removed.
     RECT mutableTextRect = textRect;
-    DrawTextW(hdc, L"MarkdownNative preview\r\nM0 placeholder - WebView2 core arrives in M1",
+    DrawTextW(hdc,
+              L"MarkdownNative preview\r\n"
+              L"WebView2 unavailable - check runtime installation",
               -1, &mutableTextRect, DT_LEFT | DT_TOP | DT_NOPREFIX);
+}
+
+// MDN: JSON messages from the preview core. Minimal M1
+// handling: taskToggle and linkClick act on the editor/browser; the rest is
+// logged for the M2/M3 milestones (scroll sync, selection mapping).
+void onPreviewMessage(const std::string& json) {
+    // M1: parse-free fast paths — the full JSON protocol wiring arrives with
+    // the C++ command layer. Log for now; taskToggle/linkClick handled M2+.
+    utils::Log::info("preview message: " + json.substr(0, 200));
+}
+
+void tryInitWebview2() {
+#ifdef MDN_HAS_WEBVIEW2
+    if (g_webviewReady) return;
+    if (loadWebView2Loader() != LoaderResult::Ok) {
+        utils::Log::warn("WebView2 loader unavailable - fallback surface shown");
+        return;
+    }
+    // MDN: host page = <pluginDir>\preview\index.html (deployed by dev_install).
+    setPanelHandleForController(g_panel, pluginDllDirectory() + L"\\preview", g_dark);
+    g_webviewReady = initWebview2(g_panel, g_dark, onPreviewMessage);
+    if (g_webviewReady) {
+        RECT rc{};
+        GetClientRect(g_panel, &rc);
+        resizeWebview2(rc.right - rc.left, rc.bottom - rc.top);
+    }
+#endif
 }
 
 LRESULT CALLBACK panelWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
@@ -40,16 +71,22 @@ LRESULT CALLBACK panelWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam)
     case WM_PAINT: {
         PAINTSTRUCT ps{};
         const HDC hdc = BeginPaint(hwnd, &ps);
-        paintFallback(hdc, ps.rcPaint);
+        if (!g_webviewReady) {
+            paintFallback(hdc, ps.rcPaint);
+        }
         EndPaint(hwnd, &ps);
         return 0;
     }
     case WM_ERASEBKGND:
         return 1; // painting covers everything
     case WM_SIZE:
-        InvalidateRect(hwnd, nullptr, TRUE);
+        if (g_webviewReady) {
+            resizeWebview2(LOWORD(lParam), HIWORD(lParam));
+        }
         return 0;
     case WM_DESTROY:
+        destroyWebview2();
+        g_webviewReady = false;
         g_panel = nullptr;
         return 0;
     default:
@@ -100,10 +137,10 @@ bool createPanel() {
     data.pszModuleName = L"MarkdownNative.dll";
     npp::nppSend(NPPM_DMMREGASDCKDLG, 0, reinterpret_cast<LPARAM>(&data));
 
-    // M0: verify the WebView2 loader situation but render our own fallback.
-    const auto loader = loadWebView2Loader();
-    utils::Log::info(std::string("M0 panel created; WebView2 loader: ") +
-                     (loader == LoaderResult::Ok ? "ok" : "missing (fallback shown)"));
+    // M1: create the WebView2 environment and load the preview bundle.
+    tryInitWebview2();
+    utils::Log::info(std::string("panel created; WebView2: ") +
+                     (g_webviewReady ? "ready" : "fallback surface"));
     return true;
 }
 
@@ -124,14 +161,19 @@ HWND panelHandle() { return g_panel; }
 
 void applyDarkMode(bool dark) {
     g_dark = dark;
-    if (g_panel != nullptr) {
+    // MDN: WebView2 preview handles themes via setTheme message.
+    if (g_webviewReady) {
+        postJsonToPreview(std::string("{\"type\":\"setTheme\",\"v\":1,\"theme\":\"") +
+                          (dark ? "dark" : "light") + "\"}");
+    }
+    if (g_panel != nullptr && !g_webviewReady) {
         InvalidateRect(g_panel, nullptr, TRUE);
     }
 }
 
 void destroyPanel() {
     if (g_panel != nullptr) {
-        DestroyWindow(g_panel);
+        DestroyWindow(g_panel); // WM_DESTROY calls destroyWebview2
         g_panel = nullptr;
     }
     g_visible = false;

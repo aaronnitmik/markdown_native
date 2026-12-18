@@ -13,8 +13,10 @@ out/
 # Node (preview bundle toolchain)
 node_modules/
 
-# Generated preview bundle (built by scripts/build_preview.ps1 / CMake)
-resources/preview/
+# Generated preview bundle (esbuild);
+# the host page template is tracked, the built JS is not.
+resources/preview/*
+!resources/preview/index.html
 
 # Logs and local artifacts
 *.log
