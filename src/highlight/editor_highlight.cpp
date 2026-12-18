@@ -3,6 +3,7 @@
 
 #include <windows.h>
 
+#include <cstring>
 #include <string>
 
 #include "Scintilla.h"
@@ -14,31 +15,68 @@
 namespace mn::highlight {
 namespace {
 
-// MDN: SCLEX_CONTAINER is not in the vendored Scintilla.h (Notepad++ keeps
-// its lexer set private). Fixed at the upstream Scintilla value 21 — see
-// ADR-0002 for the provenance decision.
-constexpr int kSclexContainer = 21;
+// MDN: Scintilla 5 SCI_SETILEXER takes an ILexer5* pointer, NOT a numeric
+// SCLEX_* id (SCLEX_CONTAINER does not exist in Scintilla 5 at all — the
+// ADR-0002 v1 wording was wrong). The plugin-style equivalent of the old
+// container mode: install a real lexer that produces no styling of its own.
+// NPPM_CREATELEXER returns a Lexilla ILexer5* we may pass to SCI_SETILEXER.
+// A "null" lexer name yields the plain-text lexer: no lexical styling, so our
+// SCI_SETSTYLING bytes stick until the next restyle.
+//
+// CAUTION: NPPM_CREATELEXER is only documented in the vendored headers from
+// N++ 8.7.x (Notepad_plus_msgs.h:898). The message returns nullptr on older
+// N++ — then highlighting is skipped (editor keeps its own lexer).
 
-// SCLEX_NULL (plain text) — same provenance note as kSclexContainer.
-constexpr int kSclexNull = 3;
+// MDN: previous lexer NAME (narrow, as Scintilla reports it) to restore when
+// we stop styling a buffer; the wide copy for NPPM_CREATELEXER is made on
+// use (SCI_GETLEXER returns an opaque int id in Scintilla 5, not a pointer —
+// restorable path is NPPM_CREATELEXER by name).
+char g_savedLexerName[64]{};
+// MDN: Lexer we created for styling (kept to avoid repeated creation).
+void* g_nullLexer = nullptr;
+// MDN: true once g_nullLexer was obtained or found unobtainable.
+bool g_nullLexerResolved = false;
 
 constexpr int kBaseFontSize = 11; // pt; heading sizes are relative to this
 
 bool g_enabled = true;   // feature on/off (settings later)
 bool g_active = false;   // current buffer actually styled by us
-int g_savedLexer = -1;   // buffer lexer to restore on leave
-HWND g_styledSci = nullptr; // Scintilla we installed the container lexer on
+HWND g_styledSci = nullptr; // Scintilla we installed our lexer on
 
 // MDN: N++ reassigns the buffer lexer when switching buffers (and on
 // LANGCHANGED); after md → non-md → md the control no longer holds our
-// container lexer even though g_active says it does. re-check the live lexer
-// before each restyle and re-adopt the control when it was taken away.
-bool containerLexerInstalled() {
+// lexer even though g_active says it does. Track the styled control and
+// compare SCI_GETLEXERLANGUAGE ("null" = our plain lexer). Never call
+// SCI_GETLEXER: in Scintilla 5 its result is a COM-style object id, not a
+// pointer safe to touch (calling methods through it crashed N++ 0xC0000005).
+bool ourLexerInstalled() {
     if (!g_active || g_styledSci == nullptr) {
         return false;
     }
-    const LRESULT lexer = npp::sciSend(SCI_GETLEXER);
-    return static_cast<int>(lexer) == kSclexContainer;
+    // MDN: Scintilla reports the lexer language as a narrow (ANSI/UTF-8)
+    // string — a wchar_t buffer here reads garbage.
+    char lang[32]{};
+    npp::sciSend(SCI_GETLEXERLANGUAGE, 0, reinterpret_cast<LPARAM>(lang));
+    return strcmp(lang, "null") == 0;
+}
+
+// MDN: obtain the plain-text (null) lexer via NPPM_CREATELEXER. Returns
+// nullptr on N++ versions without that message — the caller degrades to
+// "no highlighting" rather than crash.
+void* obtainNullLexer() {
+    if (g_nullLexerResolved) {
+        return g_nullLexer;
+    }
+    g_nullLexerResolved = true;
+    // NPPM_CREATELEXER(0, const wchar_t* name) -> void* ILexer5 (N++ ≥ 8.7).
+    g_nullLexer = reinterpret_cast<void*>(
+        npp::nppSend(NPPM_CREATELEXER, 0,
+                     reinterpret_cast<LPARAM>(L"null")));
+    if (g_nullLexer == nullptr) {
+        utils::Log::error(
+            "highlight: NPPM_CREATELEXER returned null — highlighting disabled");
+    }
+    return g_nullLexer;
 }
 
 // MDN: palette from the N++ default editor colors + StackEdit look.
@@ -143,12 +181,21 @@ void setHighlightEnabled(bool enabled) {
     }
     g_enabled = enabled;
     if (!g_enabled && g_active) {
-        // Restore the buffer's own lexer.
-        npp::sciSend(SCI_SETILEXER, 0, g_savedLexer);
+        // Restore the buffer's own lexer by recreating it via NPPM_CREATELEXER
+        // (a captured ILexer5* is not retrievable in Scintilla 5).
+        if (g_savedLexerName[0] != '\0') {
+            std::wstring wide(mn::utils::utf8ToWide(g_savedLexerName));
+            void* lex = reinterpret_cast<void*>(
+                npp::nppSend(NPPM_CREATELEXER, 0,
+                             reinterpret_cast<LPARAM>(wide.c_str())));
+            if (lex != nullptr) {
+                npp::sciSend(SCI_SETILEXER, 0, reinterpret_cast<LPARAM>(lex));
+            }
+            g_savedLexerName[0] = '\0';
+        }
         npp::sciSend(SCI_CLEARDOCUMENTSTYLE);
         g_active = false;
         g_styledSci = nullptr;
-        g_savedLexer = -1;
     } else if (g_enabled && !g_active && npp::isMarkdownBuffer()) {
         restyleDocument();
     }
@@ -160,21 +207,30 @@ void restyleDocument() {
     }
     try {
         // MDN: N++ may have reassigned the lexer behind our back (buffer
-        // switch, LANGCHANGED). When the active Scintilla changed or the
-        // container lexer was replaced, re-adopt the control.
+        // switch, LANGCHANGED). When the active Scintilla changed or our
+        // lexer was replaced, re-adopt the control.
         if (g_active) {
             if (npp::activeScintilla() != g_styledSci ||
-                !containerLexerInstalled()) {
+                !ourLexerInstalled()) {
                 g_active = false;
                 g_styledSci = nullptr;
-                g_savedLexer = -1;
+                g_savedLexerName[0] = '\0';
             }
         }
-        // MDN: switch to the container lexer once per buffer; Scintilla
-        // stops styling itself and we own the style bytes.
+        // MDN: install our plain lexer once per buffer; Scintilla stops
+        // styling the document itself and our style bytes stick.
         if (!g_active) {
-            g_savedLexer = static_cast<int>(npp::sciSend(SCI_GETLEXER));
-            npp::sciSend(SCI_SETILEXER, 0, kSclexContainer);
+            void* nullLexer = obtainNullLexer();
+            if (nullLexer == nullptr) {
+                return; // older N++ — degrade to no highlighting
+            }
+            // MDN: remember the current lexer NAME (narrow, per Scintilla)
+            // to restore later.
+            char cur[64]{};
+            npp::sciSend(SCI_GETLEXERLANGUAGE, 0, reinterpret_cast<LPARAM>(cur));
+            strcpy_s(g_savedLexerName, cur);
+            npp::sciSend(SCI_SETILEXER, 0,
+                         reinterpret_cast<LPARAM>(nullLexer));
             g_styledSci = npp::activeScintilla();
             g_active = true;
         }
