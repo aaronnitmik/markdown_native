@@ -7,6 +7,7 @@
 #include "Docking.h"
 #include "Notepad_plus_msgs.h"
 #include "npp/npp_plugin_api.h"
+#include "render/content_pipeline.h"
 #include "utils/log.h"
 #include "utils/str.h"
 #include "webview2_controller.h"
@@ -57,6 +58,9 @@ void tryInitWebview2() {
     }
     // MDN: host page = <pluginDir>\preview\index.html (deployed by dev_install).
     setPanelHandleForController(g_panel, pluginDllDirectory() + L"\\preview", g_dark);
+    // MDN: content held before the page boots flushes through this callback
+    // (NavigationCompleted → contentPipelineOnPageReady).
+    setWebview2PageReadyCallback(contentPipelineOnPageReady);
     g_webviewReady = initWebview2(g_panel, g_dark, onPreviewMessage);
     if (g_webviewReady) {
         RECT rc{};

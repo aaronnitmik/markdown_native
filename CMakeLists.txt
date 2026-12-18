@@ -65,6 +65,7 @@ add_library(MarkdownNative SHARED
     src/main/plugin.cpp
     src/npp/npp_plugin_api.cpp
     src/npp/doc_manager.cpp
+    src/render/content_pipeline.cpp
     src/render/preview_panel.cpp
     src/render/webview2_controller.cpp
     src/render/webview2_loader.cpp

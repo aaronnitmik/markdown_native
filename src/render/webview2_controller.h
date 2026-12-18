@@ -22,6 +22,14 @@ void resizeWebview2(int width, int height);
 // Posts a JSON message to the preview page (PostWebMessageAsJson).
 void postJsonToPreview(const std::string& json);
 
+// True when the WebView2 core is created and can receive messages.
+bool isWebview2Ready();
+
+// MDN: callback fired once the host page finished loading (the JS core is
+// booted and listening). Set before initWebview2; the C++ side flushes its
+// pending setContent after this.
+void setWebview2PageReadyCallback(std::function<void()> onReady);
+
 // Releases the controller/environment (NPPN_SHUTDOWN).
 void destroyWebview2();
 

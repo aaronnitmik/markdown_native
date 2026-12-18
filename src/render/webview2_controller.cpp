@@ -27,6 +27,7 @@ namespace mn::render {
 
 // MDN: forward declarations within the namespace (handlers reference them).
 void createControllerForPanel();
+void webview2PageReady();
 HWND previewWindowHandle();
 std::wstring hostPageDirectory();
 bool panelDarkTheme();
@@ -140,9 +141,21 @@ public:
                 .Get(),
             &navToken);
 
-        // MDN: navigate to the plain host page. No query string: file:// URLs with
-        // a query may fail to resolve. Theme is delivered via WebMessage after
-        // the page boots (it reads prefers-color-scheme as fallback).
+        // MDN: track page readiness — messages posted before the page boots
+        // are lost (no JS listener yet). The C++ side flushes its pending
+        // content when onWebview2PageReady fires.
+        EventRegistrationToken navCompletedToken{};
+        g_webview->add_NavigationCompleted(
+            Microsoft::WRL::Callback<ICoreWebView2NavigationCompletedEventHandler>(
+                [](ICoreWebView2*, ICoreWebView2NavigationCompletedEventArgs*) -> HRESULT {
+                    webview2PageReady();
+                    return S_OK;
+                })
+                .Get(),
+            &navCompletedToken);
+
+        // Navigate to the host page. Theme arrives via WebMessage after boot
+        // (no query string: file:// URLs with a query may fail to resolve).
         std::wstring page = hostPageDirectory() + L"\\index.html";
         g_webview->Navigate(page.c_str());
 
@@ -167,8 +180,16 @@ ControllerCompletedHandler g_controllerHandler;
 HWND g_panelHandle = nullptr;
 std::wstring g_hostPageDir;
 bool g_panelDark = false;
+std::function<void()> g_pageReadyCallback;
 
 } // namespace
+
+// MDN: called from the NavigationCompleted handler — the JS core is booted.
+void webview2PageReady() {
+    if (g_pageReadyCallback) {
+        g_pageReadyCallback();
+    }
+}
 
 HWND previewWindowHandle() { return g_panelHandle; }
 std::wstring hostPageDirectory() { return g_hostPageDir; }
@@ -227,6 +248,14 @@ void postJsonToPreview(const std::string& json) {
     if (g_webview == nullptr) return;
     const std::wstring wide = utils::utf8ToWide(json);
     g_webview->PostWebMessageAsJson(wide.c_str());
+}
+
+bool isWebview2Ready() {
+    return g_webview != nullptr;
+}
+
+void setWebview2PageReadyCallback(std::function<void()> onReady) {
+    g_pageReadyCallback = std::move(onReady);
 }
 
 void destroyWebview2() {

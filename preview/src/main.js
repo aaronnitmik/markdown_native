@@ -93,9 +93,16 @@ export function boot(container, bridge, options = {}) {
       const msg = decodeHostMessage(event.data);
       if (!msg) return;
       if (msg.type === 'setContent') {
+        // MDN: C++ sends the full text + section offsets; slice each
+        // section's markdown out of the text here (the core pipeline
+        // expects {id, text} per section).
+        const sections = (msg.sections || []).map((s, i) => ({
+          id: s.id !== undefined ? s.id : i,
+          text: msg.text.slice(s.startOffset, s.endOffset),
+        }));
         scheduleRender(
           msg.text,
-          msg.sections,
+          sections,
           msg.instant,
         );
       } else if (msg.type === 'editorScrolled') {

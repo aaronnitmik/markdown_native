@@ -6,7 +6,9 @@
 #include <string>
 
 #include "Notepad_plus_msgs.h"
+#include "Scintilla.h"
 #include "npp/npp_plugin_api.h"
+#include "render/content_pipeline.h"
 #include "render/preview_panel.h"
 #include "utils/log.h"
 #include "utils/str.h"
@@ -95,6 +97,16 @@ extern "C" __declspec(dllexport) void beNotified(SCNotification* notify) {
             const std::wstring cfgDir = mn::npp::pluginConfigDir();
             mn::utils::Log::init(cfgDir, true);
             mn::render::createPanel();
+            mn::render::contentPipelineStart();
+            // MDN: subscribe to SCN_MODIFIED with insert/delete flags —
+            // N++ forwards only a subset by default.
+            mn::npp::nppSend(NPPM_ADDSCNMODIFIEDFLAGS, 0,
+                             SC_MOD_INSERTTEXT | SC_MOD_DELETETEXT);
+            // MDN: the file opened from the command line activated BEFORE
+            // NPPN_READY — push it now so the first paint is not missed.
+            if (mn::npp::isMarkdownBuffer()) {
+                mn::render::contentPipelinePushDocument(true);
+            }
             mn::npp::nppSend(NPPM_SETMENUITEMCHECK,
                              mn::main::funcItems()[mn::main::togglePreviewFuncIndex()]._cmdID,
                              FALSE);
@@ -107,9 +119,28 @@ extern "C" __declspec(dllexport) void beNotified(SCNotification* notify) {
             break;
         }
         case NPPN_BUFFERACTIVATED:
-            // M1: content push on buffer switch.
+            // MDN: new document in focus — push it instantly.
+            if (mn::npp::isMarkdownBuffer()) {
+                mn::render::contentPipelinePushDocument(true);
+            }
+            break;
+        case NPPN_GLOBALMODIFIED:
+            // MDN: Replace All in N++ ≥ 8.6.5 doesn't produce SCN_MODIFIED
+            // for plugins — NPPN_GLOBALMODIFIED covers it.
+            if (mn::npp::isMarkdownBuffer()) {
+                mn::render::contentPipelineOnEditorChanged();
+            }
+            break;
+        case SCN_MODIFIED:
+            // MDN: editor content changed (SCN_MODIFIED arrives after
+            // NPPM_ADDSCNMODIFIEDFLAGS registration).
+            if ((notify->modificationType & (SC_MOD_INSERTTEXT | SC_MOD_DELETETEXT)) != 0 &&
+                mn::npp::isMarkdownBuffer()) {
+                mn::render::contentPipelineOnEditorChanged();
+            }
             break;
         case NPPN_SHUTDOWN:
+            mn::render::contentPipelineStop();
             mn::render::destroyPanel();
             mn::utils::Log::shutdown();
             break;
