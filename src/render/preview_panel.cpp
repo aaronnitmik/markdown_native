@@ -8,10 +8,13 @@
 #include "Notepad_plus_msgs.h"
 #include "npp/npp_plugin_api.h"
 #include "render/content_pipeline.h"
+#include "render/scroll_sync.h"
 #include "utils/log.h"
 #include "utils/str.h"
 #include "webview2_controller.h"
 #include "webview2_loader.h"
+
+#include <vector>
 
 namespace mn::render {
 namespace {
@@ -40,12 +43,10 @@ void paintFallback(HDC hdc, const RECT& rc) {
               -1, &mutableTextRect, DT_LEFT | DT_TOP | DT_NOPREFIX);
 }
 
-// MDN: JSON messages from the preview core. Minimal M1
-// handling: taskToggle and linkClick act on the editor/browser; the rest is
-// logged for the M2/M3 milestones (scroll sync, selection mapping).
+// MDN: JSON messages from the preview core. M2: scroll sync
+// (previewScrolled → editor), sectionsChanged → geometry refresh; taskToggle
+// and linkClick arrive with the edit/command layer (M3/M4).
 void onPreviewMessage(const std::string& json) {
-    // M1: parse-free fast paths — the full JSON protocol wiring arrives with
-    // the C++ command layer. Log for now; taskToggle/linkClick handled M2+.
     utils::Log::info("preview message: " + json.substr(0, 200));
     // MDN: WYSIWYG budget (DoD §15.3) — pull renderMs/rttMs out of the
     // sectionsChanged stats without a full JSON parser: the fields ride
@@ -59,6 +60,39 @@ void onPreviewMessage(const std::string& json) {
             const int rttMs = atoi(json.c_str() + rttPos + 8);
             utils::Log::info("WYSIWYG budget: renderMs=" + std::to_string(renderMs) +
                              " rttMs=" + std::to_string(rttMs));
+        }
+    }
+    // MDN: scroll-sync — sectionsChanged carries the preview section geometry
+    // (id + height pairs) the editor→preview mapping needs.
+    const size_t sectionsPos = json.find("\"sections\"");
+    if (sectionsPos != std::string::npos) {
+        std::vector<int> ids;
+        std::vector<int> heights;
+        size_t pos = json.find("{\"id\"", sectionsPos);
+        while (pos != std::string::npos) {
+            const size_t idPos = json.find("\"id\":", pos);
+            const size_t hPos = json.find("\"height\":", pos);
+            const size_t next = json.find("{\"id\"", pos + 1);
+            if (idPos == std::string::npos || hPos == std::string::npos ||
+                (next != std::string::npos && hPos > next)) {
+                break;
+            }
+            ids.push_back(atoi(json.c_str() + idPos + 5));
+            heights.push_back(atoi(json.c_str() + hPos + 9));
+            pos = next;
+        }
+        if (!ids.empty()) {
+            scrollSyncOnSectionsChanged(ids.data(), heights.data(), ids.size());
+        }
+    }
+    // MDN: scroll-sync — preview scrolled: {sectionIdx, posInSection}.
+    const size_t previewScrolledPos = json.find("\"previewScrolled\"");
+    if (json.find("\"type\":\"previewScrolled\"") != std::string::npos) {
+        const size_t idxPos = json.find("\"sectionIdx\":", previewScrolledPos == std::string::npos ? 0 : previewScrolledPos);
+        const size_t posPos = json.find("\"posInSection\":", idxPos);
+        if (idxPos != std::string::npos && posPos != std::string::npos) {
+            scrollSyncOnPreviewScrolled(atoi(json.c_str() + idxPos + 13),
+                                        atof(json.c_str() + posPos + 15));
         }
     }
 }

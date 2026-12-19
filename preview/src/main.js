@@ -43,6 +43,7 @@ const state = {
   theme: 'light',
   lastRefreshAt: 0,
   onSectionsChanged: null,
+  suppressPreviewScrollReports: false, // anti-loop guard for scroll sync
 };
 
 function emitSectionsChanged() {
@@ -76,6 +77,55 @@ function emitSectionsChanged() {
 }
 
 const debouncedEmitSections = debounce(emitSectionsChanged, kMeasureDebounceMs);
+
+// MDN: scroll-sync helpers (port of StackEdit scrollSync.js).
+// Section DOM elements in document order; heights come from the live layout.
+function sectionElements() {
+  return Array.from(state.container.querySelectorAll('.mdn-section'));
+}
+
+// Maps a preview scrollTop to {sectionIdx, posInSection} — the same linear
+// interpolation StackEdit uses (section containing the offset, position
+// relative inside it).
+function scrollTopToSectionCoords(scrollTop) {
+  const els = sectionElements();
+  const containerTop = state.container.getBoundingClientRect().top + window.scrollY;
+  for (let i = 0; i < els.length; i += 1) {
+    const top = els[i].getBoundingClientRect().top + window.scrollY - containerTop;
+    const height = els[i].offsetHeight;
+    if (scrollTop < top + height || i === els.length - 1) {
+      const posInSection = height > 0
+        ? Math.min(1, Math.max(0, (scrollTop - top) / height))
+        : 0;
+      return { sectionIdx: i, posInSection };
+    }
+  }
+  return { sectionIdx: 0, posInSection: 0 };
+}
+
+// Applies {sectionIdx, posInSection} from the editor to the preview scroll.
+function applyPreviewScroll(sectionIdx, posInSection) {
+  const els = sectionElements();
+  if (!els.length || sectionIdx < 0 || sectionIdx >= els.length) return;
+  const el = els[sectionIdx];
+  const containerTop = state.container.getBoundingClientRect().top + window.scrollY;
+  const top = el.getBoundingClientRect().top + window.scrollY - containerTop;
+  const target = top + el.offsetHeight * Math.min(1, Math.max(0, posInSection));
+  // Suppress the scroll-report leg while we scroll programmatically
+  // (anti-loop; C++ applies its own settle window on the editor side).
+  state.suppressPreviewScrollReports = true;
+  window.scrollTo(0, Math.max(0, target));
+  setTimeout(() => { state.suppressPreviewScrollReports = false; }, kPreviewIgnoreAfterRefreshMs);
+}
+
+// Reports the current preview scroll position to C++ (preview→editor leg).
+function reportPreviewScroll() {
+  if (!state.bridge || state.suppressPreviewScrollReports) return;
+  const { sectionIdx, posInSection } = scrollTopToSectionCoords(window.scrollY);
+  state.bridge.postMessage(
+    JSON.stringify(coreMessages.previewScrolled(sectionIdx, posInSection)),
+  );
+}
 
 function scheduleRender(text, sections, instant) {
   const sentAt = performance.now();
@@ -120,12 +170,31 @@ export function boot(container, bridge, options = {}) {
           msg.instant,
         );
       } else if (msg.type === 'editorScrolled') {
-        // scrollSync port handles this (M2)
+        // MDN: scroll-sync editor→preview leg: map
+        // {sectionIdx, posInSection} to a preview scrollTop and apply it
+        // without animation (throttling happens on the C++ side).
+        applyPreviewScroll(msg.sectionIdx, msg.posInSection);
       } else if (msg.type === 'setTheme') {
         state.theme = msg.theme;
         container.dataset.theme = msg.theme;
       }
     });
+  }
+
+  // MDN: preview scroll listener — the preview→editor leg of the scroll
+  // sync. Reports {sectionIdx, posInSection} back to C++ (which scrolls the
+  // editor); throttled by the browser's own scroll event cadence + a small
+  // guard window against feedback loops after programmatic scrolls.
+  if (typeof container.addEventListener === 'function') {
+    const scrollTarget = container.closest ? (container.closest('body') || container) : container;
+    const onScroll = () => {
+      if (state.suppressPreviewScrollReports) return;
+      reportPreviewScroll();
+    };
+    (scrollTarget === container ? container : window).addEventListener('scroll', onScroll, { passive: true });
+    if (scrollTarget !== container && scrollTarget.addEventListener) {
+      scrollTarget.addEventListener('scroll', onScroll, { passive: true });
+    }
   }
 
   // MDN: expose a programmatic API for the host page and tests.

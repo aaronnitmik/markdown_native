@@ -11,18 +11,55 @@
 #include "highlight/editor_highlight.h"
 #include "render/content_pipeline.h"
 #include "render/preview_panel.h"
+#include "settings/settings_store.h"
 #include "utils/log.h"
 #include "utils/str.h"
 
 namespace mn::main {
 namespace {
 
-constexpr int kFuncCount = 3;
+// [0] Toggle Preview, [1] sep, [2] Enable for Current File (Ctrl+Alt+M),
+// [3] Synchronize Scrolling, [4] sep, [5] About.
+constexpr int kFuncCount = 6;
 FuncItem g_funcItems[kFuncCount]{};
+ShortcutKey g_enableShortcut{true, true, false, 'M'}; // Ctrl+Alt+M
 
 constexpr int kTogglePreviewIndex = 0;
+constexpr int kEnableIndex = 2;
+constexpr int kScrollSyncIndex = 3;
+
+// Effective feature state for the ACTIVE buffer (per-file override or the
+// automatic .md default). Central helper so menu, pipeline and highlighting
+// agree (on for .md by default, off otherwise, force-toggle).
+bool featureActiveForActiveBuffer() {
+    return settings::featureActiveFor(npp::currentFilePath(),
+                                      npp::isMarkdownBuffer());
+}
+
+void updateEnableMenuCheck() {
+    npp::nppSend(NPPM_SETMENUITEMCHECK,
+                 funcItems()[kEnableIndex]._cmdID,
+                 featureActiveForActiveBuffer() ? TRUE : FALSE);
+}
+
+void updateScrollSyncMenuCheck() {
+    npp::nppSend(NPPM_SETMENUITEMCHECK,
+                 funcItems()[kScrollSyncIndex]._cmdID,
+                 settings::current().scrollSyncEnabled ? TRUE : FALSE);
+}
 
 } // namespace
+
+// Public helpers used by beNotified below (kept out of the anonymous
+// namespace so the exports section can reach them without friends).
+bool featureActiveForActiveBufferPublic() {
+    return featureActiveForActiveBuffer();
+}
+
+void updateMenuChecksPublic() {
+    updateEnableMenuCheck();
+    updateScrollSyncMenuCheck();
+}
 
 void fillFuncItems() {
     // [0] Toggle Preview — also the docked panel toggle (dlgID in DockedWidgetData).
@@ -32,9 +69,21 @@ void fillFuncItems() {
     // [1] separator
     g_funcItems[1]._pFunc = nullptr;
 
-    // [2] About
-    wcscpy_s(g_funcItems[2]._itemName, L"About");
-    g_funcItems[2]._pFunc = cmdAbout;
+    // [2] Enable for Current File (Ctrl+Alt+M) — per-file force on/off.
+    wcscpy_s(g_funcItems[2]._itemName, L"Enable for Current File");
+    g_funcItems[2]._pFunc = cmdEnableForCurrentFile;
+    g_funcItems[2]._pShKey = &g_enableShortcut;
+
+    // [3] Synchronize Scrolling — editor <-> preview scroll sync toggle.
+    wcscpy_s(g_funcItems[3]._itemName, L"Synchronize Scrolling");
+    g_funcItems[3]._pFunc = cmdToggleScrollSync;
+
+    // [4] separator
+    g_funcItems[4]._pFunc = nullptr;
+
+    // [5] About
+    wcscpy_s(g_funcItems[5]._itemName, L"About");
+    g_funcItems[5]._pFunc = cmdAbout;
 }
 
 void cmdTogglePreview() {
@@ -48,10 +97,56 @@ void cmdTogglePreview() {
     }
 }
 
+void cmdEnableForCurrentFile() {
+    try {
+        // Toggle: forced-on → forced-off → auto (clear) — cycle keeps the
+        // surprise factor low and always reachable via one shortcut.
+        const std::wstring path = npp::currentFilePath();
+        if (path.empty()) {
+            return;
+        }
+        const int current = settings::perFileOverride(path);
+        const bool wasActive = settings::featureActiveFor(path, npp::isMarkdownBuffer());
+        int next;
+        if (current < 0) {
+            // No override yet: first press flips the automatic default.
+            next = wasActive ? 0 : 1;
+        } else {
+            // Override present: flip it.
+            next = current == 1 ? 0 : 1;
+        }
+        settings::setPerFileOverride(path, next);
+        const bool nowActive = next == 1;
+        utils::Log::info(std::string("feature toggle for ") +
+                         utils::wideToUtf8(path) + ": " + (nowActive ? "on" : "off"));
+        // Apply to highlighting immediately; refresh the preview content.
+        highlight::setHighlightEnabled(nowActive && npp::isMarkdownBuffer());
+        if (nowActive) {
+            render::contentPipelinePushDocument(true);
+        }
+        updateEnableMenuCheck();
+    } catch (...) {
+        utils::Log::error("cmdEnableForCurrentFile: exception swallowed");
+    }
+}
+
+void cmdToggleScrollSync() {
+    try {
+        settings::currentMutable().scrollSyncEnabled =
+            !settings::currentMutable().scrollSyncEnabled;
+        settings::save();
+        updateScrollSyncMenuCheck();
+        utils::Log::info(std::string("scroll sync ") +
+                         (settings::current().scrollSyncEnabled ? "enabled" : "disabled"));
+    } catch (...) {
+        utils::Log::error("cmdToggleScrollSync: exception swallowed");
+    }
+}
+
 void cmdAbout() {
     try {
         MessageBoxW(npp::g_nppData._nppHandle,
-                    L"MarkdownNative 0.1.0 (M0 skeleton)\n"
+                    L"MarkdownNative 0.2.0\n"
                     L"WYSIWYG Markdown editor for Notepad++\n"
                     L"Display core: StackEdit port (Apache-2.0)\n"
                     L"https://github.com/benweet/stackedit",
@@ -97,6 +192,7 @@ extern "C" __declspec(dllexport) void beNotified(SCNotification* notify) {
             // Real initialization (DllMain stays minimal).
             const std::wstring cfgDir = mn::npp::pluginConfigDir();
             mn::utils::Log::init(cfgDir, true);
+            mn::settings::load(cfgDir);
             mn::render::createPanel();
             mn::render::contentPipelineStart();
             // MDN: subscribe to SCN_MODIFIED with insert/delete flags —
@@ -105,12 +201,13 @@ extern "C" __declspec(dllexport) void beNotified(SCNotification* notify) {
                              SC_MOD_INSERTTEXT | SC_MOD_DELETETEXT);
             // MDN: the file opened from the command line activated BEFORE
             // NPPN_READY — push it now so the first paint is not missed.
-            if (mn::npp::isMarkdownBuffer()) {
+            if (mn::main::featureActiveForActiveBufferPublic()) {
                 mn::render::contentPipelinePushDocument(true);
             }
             mn::npp::nppSend(NPPM_SETMENUITEMCHECK,
                              mn::main::funcItems()[mn::main::togglePreviewFuncIndex()]._cmdID,
                              FALSE);
+            mn::main::updateMenuChecksPublic();
             break;
         }
         case NPPN_DARKMODECHANGED: {
@@ -121,23 +218,31 @@ extern "C" __declspec(dllexport) void beNotified(SCNotification* notify) {
             break;
         }
         case NPPN_BUFFERACTIVATED:
-            // MDN: new document in focus — push it instantly.
-            if (mn::npp::isMarkdownBuffer()) {
+            // MDN: new document in focus — push it instantly. The per-file
+            // switch gates both the preview feed and the
+            // highlighting; disabled files keep the previous preview frozen.
+            if (mn::main::featureActiveForActiveBufferPublic()) {
                 mn::render::contentPipelinePushDocument(true);
+                // M5 (ADR-0002): style the markdown source in the editor.
+                mn::highlight::restyleDocument();
+            } else {
+                mn::highlight::setHighlightEnabled(false);
             }
-            // M5 (ADR-0002): style the markdown source in the editor.
-            mn::highlight::restyleDocument();
+            mn::main::updateMenuChecksPublic();
             break;
         case NPPN_WORDSTYLESUPDATED:
             mn::highlight::refreshPalette();
             break;
         case NPPN_LANGCHANGED:
-            mn::highlight::restyleDocument();
+            if (mn::main::featureActiveForActiveBufferPublic()) {
+                mn::highlight::restyleDocument();
+            }
+            mn::main::updateMenuChecksPublic();
             break;
         case NPPN_GLOBALMODIFIED:
             // MDN: Replace All in N++ ≥ 8.6.5 doesn't produce SCN_MODIFIED
             // for plugins — NPPN_GLOBALMODIFIED covers it.
-            if (mn::npp::isMarkdownBuffer()) {
+            if (mn::main::featureActiveForActiveBufferPublic()) {
                 mn::render::contentPipelineOnEditorChanged();
             }
             break;
@@ -145,13 +250,19 @@ extern "C" __declspec(dllexport) void beNotified(SCNotification* notify) {
             // MDN: editor content changed (SCN_MODIFIED arrives after
             // NPPM_ADDSCNMODIFIEDFLAGS registration).
             if ((notify->modificationType & (SC_MOD_INSERTTEXT | SC_MOD_DELETETEXT)) != 0 &&
-                mn::npp::isMarkdownBuffer()) {
+                mn::main::featureActiveForActiveBufferPublic()) {
                 mn::render::contentPipelineOnEditorChanged();
                 // M5: restyle after each edit — cheap single-pass scanner
                 // (docs ≤ the 2 MB render limit; the preview debounce gives
                 // the same cadence as StackEdit's typing feedback).
                 mn::highlight::restyleDocument();
             }
+            break;
+        case SCN_UPDATEUI:
+            // MDN: N++ does NOT forward SCN_UPDATEUI to plugins (verified
+            // live: external SCI_SETFIRSTVISIBLELINE produced no beNotified
+            // call). The scroll sync polls on the 16 ms pipeline timer
+            // instead (content_pipeline.cpp timerProc → scrollSyncOnEditorScroll).
             break;
         case NPPN_SHUTDOWN:
             mn::render::contentPipelineStop();

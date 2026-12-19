@@ -10,6 +10,8 @@
 #include "Scintilla.h"
 #include "markdown/section_split.h"
 #include "npp/npp_plugin_api.h"
+#include "render/scroll_sync.h"
+#include "settings/settings_store.h"
 #include "utils/debounce.h"
 #include "utils/log.h"
 #include "utils/str.h"
@@ -79,6 +81,11 @@ void pushTextToPreview() {
     // draw when hidden, and the first paint is ready when the panel is shown.
     // Checking g_visible here breaks external NPPM_DMMSHOW (the flag only
     // tracks our own toggle command).
+    // MDN: per-file feature switch: only the active markdown
+    // buffer is pushed; disabled files keep their last preview untouched.
+    if (!settings::featureActiveFor(npp::currentFilePath(), npp::isMarkdownBuffer())) {
+        return;
+    }
     const ULONGLONG pushStartedMs = GetTickCount64();
     const std::string text = readDocumentText();
     if (text.empty() && g_pageReady) {
@@ -130,10 +137,13 @@ void CALLBACK timerProc(HWND, UINT, UINT_PTR id, DWORD) {
     if (id != kTimerId) {
         return;
     }
-    if (g_debounce.pending()) {
-        utils::Log::info("timer tick: debounce pending");
-    }
     g_debounce.tick();
+    // MDN: N++ does not forward SCN_UPDATEUI to plugins (verified live:
+    // external SCI_SETFIRSTVISIBLELINE produced no beNotified call). Poll
+    // the editor scroll position on the same 16 ms pump — scrollSync has
+    // its own 50 ms throttle + change detection, so this is at most one
+    // extra SCI message per tick.
+    scrollSyncOnEditorScroll();
 }
 
 } // namespace

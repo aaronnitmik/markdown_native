@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.6.0 — 2026-12-19
+
+- Added section-based scrolling from editor to preview, a scroll sync toggle and persistent per-file settings.
+
 ## 0.5.0 — 2026-12-19
 
 - Updated changed sections while typing and added preview timing diagnostics.

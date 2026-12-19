@@ -113,10 +113,25 @@ public:
         }
 
         // Register the WebMessageReceived handler.
+        // MDN: the JS side posts STRINGS (JSON.stringify'd objects) via
+        // chrome.webview.postMessage(json). For a string message
+        // get_WebMessageAsJson returns the string JSON-ENCODED as a whole
+        // (quotes escaped — observed live: "{\"type\":...}" with literal
+        // backslashes), which broke the naive substring parsing downstream.
+        // TryGetWebMessageAsString returns the string as-is; fall back to
+        // the JSON form only when the message is not a string.
         EventRegistrationToken token{};
         g_webview->add_WebMessageReceived(
             Microsoft::WRL::Callback<ICoreWebView2WebMessageReceivedEventHandler>(
                 [](ICoreWebView2*, ICoreWebView2WebMessageReceivedEventArgs* args) -> HRESULT {
+                    LPWSTR str = nullptr;
+                    if (SUCCEEDED(args->TryGetWebMessageAsString(&str)) && str != nullptr) {
+                        if (g_messageHandler) {
+                            g_messageHandler(utils::wideToUtf8(str));
+                        }
+                        CoTaskMemFree(str);
+                        return S_OK;
+                    }
                     LPWSTR json = nullptr;
                     if (SUCCEEDED(args->get_WebMessageAsJson(&json)) && json != nullptr) {
                         if (g_messageHandler) {

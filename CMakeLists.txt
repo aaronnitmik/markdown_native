@@ -70,8 +70,10 @@ add_library(MarkdownNative SHARED
     src/npp/doc_manager.cpp
     src/render/content_pipeline.cpp
     src/render/preview_panel.cpp
+    src/render/scroll_sync.cpp
     src/render/webview2_controller.cpp
     src/render/webview2_loader.cpp
+    src/settings/settings_store.cpp
     src/highlight/editor_highlight.cpp
     src/highlight/markdown_styler.cpp
     src/utils/str.cpp
@@ -147,9 +149,12 @@ add_library(mdn_core STATIC
     src/utils/log.cpp
     src/utils/debounce.cpp
     src/markdown/section_split.cpp
+    src/settings/settings_store.cpp
     src/highlight/markdown_styler.cpp)
 target_include_directories(mdn_core PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/src)
 target_compile_options(mdn_core PRIVATE $<$<CXX_COMPILER_ID:MSVC>:/W4 /permissive- /utf-8>)
+# MDN: settings_store.cpp uses Win32 profile APIs — link nothing extra, but it
+# must see the Windows headers (included via windows.h in the source).
 
 # =============================================================================
 # Deployment helper
