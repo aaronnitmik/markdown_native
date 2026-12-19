@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.6.6 — 2026-12-19
+
+- Fixed **Ctrl+Alt+M** for Markdown content in files with other extensions.
+
 ## 0.6.5 — 2026-12-19
 
 - Made preview independent of source highlighting. The preview can now render any active text buffer.

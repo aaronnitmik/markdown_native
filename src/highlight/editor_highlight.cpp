@@ -170,6 +170,12 @@ void applyPalette() {
 
 bool isHighlightActive() { return g_active; }
 
+// MDN: no isMarkdownBuffer() gate in setHighlightEnabled/restyleDocument.
+// The CALLER decides (plugin.cpp): markdown buffers get highlighting
+// automatically; any other buffer gets it only via the Ctrl+Alt+M per-file
+// override (a .txt holding markdown content must be highlightable too —
+// user report: the native view mode could not be enabled on such files).
+
 void setHighlightEnabled(bool enabled) {
     if (enabled == g_enabled) {
         return;
@@ -194,13 +200,13 @@ void setHighlightEnabled(bool enabled) {
         npp::sciSend(SCI_CLEARDOCUMENTSTYLE);
         g_active = false;
         g_styledSci = nullptr;
-    } else if (g_enabled && !g_active && npp::isMarkdownBuffer()) {
+    } else if (g_enabled && !g_active) {
         restyleDocument();
     }
 }
 
 void restyleDocument() {
-    if (!g_enabled || !npp::isMarkdownBuffer()) {
+    if (!g_enabled) {
         return;
     }
     try {

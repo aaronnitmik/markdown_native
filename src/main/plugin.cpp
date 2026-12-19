@@ -121,10 +121,14 @@ void cmdEnableForCurrentFile() {
                          utils::wideToUtf8(path) + ": " + (nowActive ? "on" : "off"));
         // Apply to highlighting immediately (setHighlightEnabled restyles
         // the editor window on enable and restores the buffer lexer on
-        // disable — the hotkey's visible effect, user requirement);
-        // refresh the preview content on enable.
-        highlight::setHighlightEnabled(nowActive && npp::isMarkdownBuffer());
+        // disable — the hotkey's visible effect, user requirement).
+        // MDN: no isMarkdownBuffer() gate here — the override itself is the
+        // user's explicit "treat this file as markdown" command, so it must
+        // work for a .txt holding markdown content too (the
+        // native view mode could not be enabled on such files).
+        highlight::setHighlightEnabled(nowActive);
         if (nowActive) {
+            highlight::restyleDocument();
             render::contentPipelinePushDocument(true);
         }
         updateEnableMenuCheck();
@@ -209,10 +213,11 @@ extern "C" __declspec(dllexport) void beNotified(SCNotification* notify) {
             // this the editor-window highlighting (the hotkey's visible
             // effect) never applied on startup.
             // MDN: the preview renders EVERY buffer (non-
-            // markdown files are rendered as-is, no placeholders); the
-            // editor highlighting stays markdown-only.
+            // markdown files are rendered as-is, no placeholders). The
+            // editor highlighting follows the per-file switch: markdown
+            // buffers by default, any buffer the user forced on (Ctrl+Alt+M).
             mn::render::contentPipelinePushDocument(true);
-            if (mn::npp::isMarkdownBuffer()) {
+            if (mn::main::featureActiveForActiveBufferPublic()) {
                 mn::highlight::setHighlightEnabled(true);
                 mn::highlight::restyleDocument();
             }
@@ -257,12 +262,13 @@ extern "C" __declspec(dllexport) void beNotified(SCNotification* notify) {
             // MDN: new document in focus — push it instantly. The preview
             // renders EVERY buffer (non-markdown files render
             // as-is through the markdown pipeline — no placeholders).
-            // The editor highlighting is markdown-only: enabled when the
-            // per-file switch allows it AND the buffer is markdown, disabled
-            // otherwise (the buffer's own lexer comes back).
+            // The editor highlighting follows the per-file switch: on for
+            // markdown buffers by default, and for ANY buffer the user
+            // forced on with Ctrl+Alt+M (a .txt holding
+            // markdown content could not enable the native view mode —
+            // the isMarkdownBuffer() gate ignored the manual override).
             mn::render::contentPipelinePushDocument(true);
-            if (mn::npp::isMarkdownBuffer() &&
-                mn::main::featureActiveForActiveBufferPublic()) {
+            if (mn::main::featureActiveForActiveBufferPublic()) {
                 mn::highlight::setHighlightEnabled(true);
                 mn::highlight::restyleDocument();
             } else {
@@ -274,7 +280,7 @@ extern "C" __declspec(dllexport) void beNotified(SCNotification* notify) {
             mn::highlight::refreshPalette();
             break;
         case NPPN_LANGCHANGED:
-            if (mn::npp::isMarkdownBuffer()) {
+            if (mn::main::featureActiveForActiveBufferPublic()) {
                 mn::highlight::restyleDocument();
             }
             mn::main::updateMenuChecksPublic();
@@ -293,7 +299,7 @@ extern "C" __declspec(dllexport) void beNotified(SCNotification* notify) {
                 // M5: restyle after each edit — cheap single-pass scanner
                 // (docs ≤ the 2 MB render limit; the preview debounce gives
                 // the same cadence as StackEdit's typing feedback).
-                if (mn::npp::isMarkdownBuffer()) {
+                if (mn::main::featureActiveForActiveBufferPublic()) {
                     mn::highlight::restyleDocument();
                 }
             }
