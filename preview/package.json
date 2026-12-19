@@ -1,4 +1,4 @@
-{
+﻿{
     "name":  "mdn-preview",
     "version":  "0.2.0",
     "private":  true,
@@ -6,7 +6,7 @@
     "type":  "module",
     "scripts":  {
                     "build":  "node esbuild.config.mjs",
-                    "test":  "node --test test/golden.test.js test/sections.test.js"
+                    "test":  "node --test test/golden.test.js test/sections.test.js test/placeholder.test.js"
                 },
     "dependencies":  {
                          "diff-match-patch":  "1.0.4",

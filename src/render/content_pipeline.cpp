@@ -88,9 +88,11 @@ void pushTextToPreview() {
     }
     const ULONGLONG pushStartedMs = GetTickCount64();
     const std::string text = readDocumentText();
-    if (text.empty() && g_pageReady) {
-        return; // empty document + page already shows it
-    }
+    // MDN: an empty document must still be pushed — otherwise an empty .md
+    // keeps showing the previous buffer's content (the early return below
+    // only fits "page already shows an empty doc", which no code path
+    // guarantees; the JS core renders zero sections and clears the panel).
+    (void)text.empty();
     const std::vector<markdown::Section> sections =
         markdown::splitSections(text);
 

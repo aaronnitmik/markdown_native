@@ -84,18 +84,25 @@ function sectionElements() {
   return Array.from(state.container.querySelectorAll('.mdn-section'));
 }
 
+// The fraction of the viewport an anchor sits from the top (StackEdit anchors
+// the sync point a third of the screen down; both legs must use the SAME
+// fraction or the panels drift by the difference — scrolling
+// the editor back to the top left the preview ~1/3 into the document).
+const kScrollAnchorFraction = 1 / 3;
+
 // Maps a preview scrollTop to {sectionIdx, posInSection} — the same linear
 // interpolation StackEdit uses (section containing the offset, position
-// relative inside it).
+// relative inside it). The anchor is a third of the viewport below the top.
 function scrollTopToSectionCoords(scrollTop) {
   const els = sectionElements();
   const containerTop = state.container.getBoundingClientRect().top + window.scrollY;
+  const anchor = window.scrollY + window.innerHeight * kScrollAnchorFraction;
   for (let i = 0; i < els.length; i += 1) {
     const top = els[i].getBoundingClientRect().top + window.scrollY - containerTop;
     const height = els[i].offsetHeight;
-    if (scrollTop < top + height || i === els.length - 1) {
+    if (anchor < top + height || i === els.length - 1) {
       const posInSection = height > 0
-        ? Math.min(1, Math.max(0, (scrollTop - top) / height))
+        ? Math.min(1, Math.max(0, (anchor - top) / height))
         : 0;
       return { sectionIdx: i, posInSection };
     }
@@ -104,13 +111,17 @@ function scrollTopToSectionCoords(scrollTop) {
 }
 
 // Applies {sectionIdx, posInSection} from the editor to the preview scroll.
+// The target is where the anchor (a third of the viewport down) lands, so
+// the section position shown at the top of the editor viewport appears a
+// third of the way down the preview too — symmetric with the C++ leg.
 function applyPreviewScroll(sectionIdx, posInSection) {
   const els = sectionElements();
   if (!els.length || sectionIdx < 0 || sectionIdx >= els.length) return;
   const el = els[sectionIdx];
   const containerTop = state.container.getBoundingClientRect().top + window.scrollY;
   const top = el.getBoundingClientRect().top + window.scrollY - containerTop;
-  const target = top + el.offsetHeight * Math.min(1, Math.max(0, posInSection));
+  const target = top + el.offsetHeight * Math.min(1, Math.max(0, posInSection))
+    - window.innerHeight * kScrollAnchorFraction;
   // Suppress the scroll-report leg while we scroll programmatically
   // (anti-loop; C++ applies its own settle window on the editor side).
   state.suppressPreviewScrollReports = true;
@@ -157,6 +168,13 @@ export function boot(container, bridge, options = {}) {
       const msg = decodeHostMessage(event.data);
       if (!msg) return;
       if (msg.type === 'setContent') {
+        // MDN: drop a leftover placeholder before rendering — the hint from
+        // a previous non-markdown buffer must not stay above the document
+        // ("Not a Markdown file" stayed after opening a .md
+        // and while switching between .md tabs; the sections were appended
+        // after the hint div because nothing removed it).
+        const placeholder = container.querySelector('.mdn-placeholder');
+        if (placeholder) placeholder.remove();
         // MDN: C++ sends the full text + section offsets; slice each
         // section's markdown out of the text here (the core pipeline
         // expects {id, text} per section).

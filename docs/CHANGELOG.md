@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.6.3 — 2026-12-19
+
+- Cleared stale preview content when opening empty documents and improved scroll alignment.
+
 ## 0.6.2 — 2026-12-19
 
 - Fixed stale content after switching tabs and synchronized the menu checkmark with the restored panel.
