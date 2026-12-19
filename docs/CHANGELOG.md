@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.6.5 — 2026-12-19
+
+- Made preview independent of source highlighting. The preview can now render any active text buffer.
+- Fixed automatic highlighting when opening Markdown files.
+
 ## 0.6.4 — 2026-12-19
 
 - Fixed a crash when repeatedly toggling highlighting and corrected scrolling back to the top of a document.

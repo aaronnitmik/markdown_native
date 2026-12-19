@@ -28,9 +28,9 @@ constexpr int kTogglePreviewIndex = 0;
 constexpr int kEnableIndex = 2;
 constexpr int kScrollSyncIndex = 3;
 
-// Effective feature state for the ACTIVE buffer (per-file override or the
-// automatic .md default). Central helper so menu, pipeline and highlighting
-// agree (on for .md by default, off otherwise, force-toggle).
+// Effective HIGHLIGHTING state for the ACTIVE buffer: markdown buffer and
+// no per-file off-switch (Ctrl+Alt+M). The PREVIEW itself now renders every
+// buffer (non-markdown files render as-is, no placeholders).
 bool featureActiveForActiveBuffer() {
     return settings::featureActiveFor(npp::currentFilePath(),
                                       npp::isMarkdownBuffer());
@@ -208,24 +208,13 @@ extern "C" __declspec(dllexport) void beNotified(SCNotification* notify) {
             // (and its restyle went nowhere) — restyle here too: without
             // this the editor-window highlighting (the hotkey's visible
             // effect) never applied on startup.
-            if (mn::main::featureActiveForActiveBufferPublic()) {
-                mn::render::contentPipelinePushDocument(true);
-                // MDN: the pre-READY NPPN_BUFFERACTIVATED ran with no
-                // settings loaded, took featureActiveForActiveBufferPublic()
-                // for false and DISABLED highlighting via the else branch
-                // (g_enabled=false). Re-enable here, then restyle — without
-                // this the editor-window highlighting never applied on
-                // startup.
+            // MDN: the preview renders EVERY buffer (non-
+            // markdown files are rendered as-is, no placeholders); the
+            // editor highlighting stays markdown-only.
+            mn::render::contentPipelinePushDocument(true);
+            if (mn::npp::isMarkdownBuffer()) {
                 mn::highlight::setHighlightEnabled(true);
                 mn::highlight::restyleDocument();
-            } else {
-                // MDN: the active buffer at startup is not markdown (e.g.
-                // a .txt opened from the command line) — show the
-                // placeholder instead of a stale/empty panel.
-                mn::render::contentPipelinePushPlaceholder(
-                    mn::npp::isMarkdownBuffer()
-                        ? "Preview disabled for this file"
-                        : "Not a Markdown file");
             }
             // MDN: user report — "editing mode does not turn on
             // automatically when opening a .md file". Notepad++ restores
@@ -265,21 +254,19 @@ extern "C" __declspec(dllexport) void beNotified(SCNotification* notify) {
                     mn::main::funcItems()[mn::main::togglePreviewFuncIndex()]._cmdID,
                     TRUE);
             }
-            // MDN: new document in focus — push it instantly. The per-file
-            // switch gates both the preview feed and the
-            // highlighting; non-markdown files get a placeholder so the
-            // panel does not keep showing the previous file (user report:
-            // switching/closing tabs left the stale preview in place).
-            if (mn::main::featureActiveForActiveBufferPublic()) {
-                mn::render::contentPipelinePushDocument(true);
-                // M5 (ADR-0002): style the markdown source in the editor.
+            // MDN: new document in focus — push it instantly. The preview
+            // renders EVERY buffer (non-markdown files render
+            // as-is through the markdown pipeline — no placeholders).
+            // The editor highlighting is markdown-only: enabled when the
+            // per-file switch allows it AND the buffer is markdown, disabled
+            // otherwise (the buffer's own lexer comes back).
+            mn::render::contentPipelinePushDocument(true);
+            if (mn::npp::isMarkdownBuffer() &&
+                mn::main::featureActiveForActiveBufferPublic()) {
+                mn::highlight::setHighlightEnabled(true);
                 mn::highlight::restyleDocument();
             } else {
                 mn::highlight::setHighlightEnabled(false);
-                mn::render::contentPipelinePushPlaceholder(
-                    mn::npp::isMarkdownBuffer()
-                        ? "Preview disabled for this file"
-                        : "Not a Markdown file");
             }
             mn::main::updateMenuChecksPublic();
             break;
@@ -287,7 +274,7 @@ extern "C" __declspec(dllexport) void beNotified(SCNotification* notify) {
             mn::highlight::refreshPalette();
             break;
         case NPPN_LANGCHANGED:
-            if (mn::main::featureActiveForActiveBufferPublic()) {
+            if (mn::npp::isMarkdownBuffer()) {
                 mn::highlight::restyleDocument();
             }
             mn::main::updateMenuChecksPublic();
@@ -295,20 +282,20 @@ extern "C" __declspec(dllexport) void beNotified(SCNotification* notify) {
         case NPPN_GLOBALMODIFIED:
             // MDN: Replace All in N++ ≥ 8.6.5 doesn't produce SCN_MODIFIED
             // for plugins — NPPN_GLOBALMODIFIED covers it.
-            if (mn::main::featureActiveForActiveBufferPublic()) {
-                mn::render::contentPipelineOnEditorChanged();
-            }
+            // The preview renders every buffer.
+            mn::render::contentPipelineOnEditorChanged();
             break;
         case SCN_MODIFIED:
             // MDN: editor content changed (SCN_MODIFIED arrives after
             // NPPM_ADDSCNMODIFIEDFLAGS registration).
-            if ((notify->modificationType & (SC_MOD_INSERTTEXT | SC_MOD_DELETETEXT)) != 0 &&
-                mn::main::featureActiveForActiveBufferPublic()) {
+            if ((notify->modificationType & (SC_MOD_INSERTTEXT | SC_MOD_DELETETEXT)) != 0) {
                 mn::render::contentPipelineOnEditorChanged();
                 // M5: restyle after each edit — cheap single-pass scanner
                 // (docs ≤ the 2 MB render limit; the preview debounce gives
                 // the same cadence as StackEdit's typing feedback).
-                mn::highlight::restyleDocument();
+                if (mn::npp::isMarkdownBuffer()) {
+                    mn::highlight::restyleDocument();
+                }
             }
             break;
         case SCN_UPDATEUI:

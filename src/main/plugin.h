@@ -22,8 +22,9 @@ int funcItemCount();
 // Index of the toggle command in the FuncItem array (used as dlgID).
 int togglePreviewFuncIndex();
 
-// True when the plugin features (preview feed + highlighting) are active for
-// the current buffer (per-file override or the automatic .md default).
+// True when the editor HIGHLIGHTING is active for the current buffer
+// (markdown buffer + no per-file off-switch). The preview itself renders
+// every buffer; this only gates the source highlighting.
 bool featureActiveForActiveBufferPublic();
 
 // Refresh the menu checkmarks (Enable for Current File / Synchronize Scrolling)

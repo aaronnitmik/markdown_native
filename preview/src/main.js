@@ -174,13 +174,6 @@ export function boot(container, bridge, options = {}) {
       const msg = decodeHostMessage(event.data);
       if (!msg) return;
       if (msg.type === 'setContent') {
-        // MDN: drop a leftover placeholder before rendering — the hint from
-        // a previous non-markdown buffer must not stay above the document
-        // ("Not a Markdown file" stayed after opening a .md
-        // and while switching between .md tabs; the sections were appended
-        // after the hint div because nothing removed it).
-        const placeholder = container.querySelector('.mdn-placeholder');
-        if (placeholder) placeholder.remove();
         // MDN: C++ sends the full text + section offsets; slice each
         // section's markdown out of the text here (the core pipeline
         // expects {id, text} per section).
@@ -201,19 +194,6 @@ export function boot(container, bridge, options = {}) {
       } else if (msg.type === 'setTheme') {
         state.theme = msg.theme;
         container.dataset.theme = msg.theme;
-      } else if (msg.type === 'setPlaceholder') {
-        // MDN: active buffer is not markdown — clear the stale preview and
-        // show a hint (preview kept showing the previous file
-        // after closing/switching tabs).
-        state.sectionsState = new Map();
-        container.innerHTML = '';
-        const hint = document.createElement('div');
-        hint.className = 'mdn-placeholder';
-        hint.textContent = msg.reason || 'Not a Markdown file';
-        container.appendChild(hint);
-        window.scrollTo(0, 0);
-        state.suppressPreviewScrollReports = true;
-        setTimeout(() => { state.suppressPreviewScrollReports = false; }, kPreviewIgnoreAfterRefreshMs);
       }
     });
   }

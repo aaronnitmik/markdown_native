@@ -81,11 +81,9 @@ void pushTextToPreview() {
     // draw when hidden, and the first paint is ready when the panel is shown.
     // Checking g_visible here breaks external NPPM_DMMSHOW (the flag only
     // tracks our own toggle command).
-    // MDN: per-file feature switch: only the active markdown
-    // buffer is pushed; disabled files keep their last preview untouched.
-    if (!settings::featureActiveFor(npp::currentFilePath(), npp::isMarkdownBuffer())) {
-        return;
-    }
+    // MDN: the preview renders EVERY buffer as-is; the
+    // per-file switch no longer gates the preview feed (it only controls
+    // the editor highlighting now).
     const ULONGLONG pushStartedMs = GetTickCount64();
     const std::string text = readDocumentText();
     // MDN: an empty document must still be pushed — otherwise an empty .md
@@ -198,21 +196,6 @@ void contentPipelinePushDocument(bool instant) {
     } else {
         g_debounce.call();
     }
-}
-
-void contentPipelinePushPlaceholder(const char* reasonUtf8) {
-    if (!g_started) {
-        return;
-    }
-    utils::Log::info(std::string("pushPlaceholder: ") + reasonUtf8);
-    std::string json = "{\"type\":\"setPlaceholder\",\"v\":1,\"reason\":\"";
-    json += jsonEscape(reasonUtf8);
-    json += "\"}";
-    if (!g_pageReady || !isWebview2Ready()) {
-        g_pendingJson = std::move(json);
-        return;
-    }
-    postJsonToPreview(json);
 }
 
 void contentPipelineOnPageReady() {
