@@ -33,6 +33,9 @@ export const hostMessages = {
     posInSection,
   }),
   setTheme: (theme) => ({ type: 'setTheme', v: PROTOCOL_VERSION, theme }),
+  // MDN: active buffer is not markdown (or feature disabled for it) —
+  // clear the preview and show a hint instead of the stale document.
+  setPlaceholder: (reason) => ({ type: 'setPlaceholder', v: PROTOCOL_VERSION, reason }),
   requestExport: () => ({ type: 'requestExport', v: PROTOCOL_VERSION }),
 };
 

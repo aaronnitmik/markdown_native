@@ -24,6 +24,7 @@ resources/preview/*
 
 .npp-portable/
 acl-recovery/
+crashdumps/
 
 # Local tooling, credentials and diagnostic data
 [Aa][Gg][Ee][Nn][Tt][Ss].md

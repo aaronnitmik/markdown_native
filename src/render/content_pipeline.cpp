@@ -198,6 +198,21 @@ void contentPipelinePushDocument(bool instant) {
     }
 }
 
+void contentPipelinePushPlaceholder(const char* reasonUtf8) {
+    if (!g_started) {
+        return;
+    }
+    utils::Log::info(std::string("pushPlaceholder: ") + reasonUtf8);
+    std::string json = "{\"type\":\"setPlaceholder\",\"v\":1,\"reason\":\"";
+    json += jsonEscape(reasonUtf8);
+    json += "\"}";
+    if (!g_pageReady || !isWebview2Ready()) {
+        g_pendingJson = std::move(json);
+        return;
+    }
+    postJsonToPreview(json);
+}
+
 void contentPipelineOnPageReady() {
     // MDN: NavigationCompleted — the JS core booted. Flush held content
     // (works both for content that arrived before the controller and for

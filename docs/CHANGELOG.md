@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.6.2 — 2026-12-19
+
+- Fixed stale content after switching tabs and synchronized the menu checkmark with the restored panel.
+
 ## 0.6.1 — 2026-12-19
 
 - Fixed highlighting on startup and section detection with Windows line endings.

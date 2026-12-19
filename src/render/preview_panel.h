@@ -16,6 +16,16 @@ bool createPanel();
 void showPanel(bool show);
 bool isPanelVisible();
 
+// MDN: true when Notepad++ itself restored the docked panel from its
+// config (PluginDlg isVisible="yes") while our g_visible flag was still
+// false — the flag only tracks our own toggle command (user report: the
+// checkmark and the toggle state were out of sync on startup).
+bool panelRestoredByHost();
+
+// MDN: adopt the host-restored panel as shown (sync g_visible + re-init
+// WebView2 if its window was created hidden).
+void adoptRestoredPanel();
+
 // Panel window handle (null before createPanel).
 HWND panelHandle();
 

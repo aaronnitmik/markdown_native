@@ -19,6 +19,11 @@ void contentPipelineOnEditorChanged();
 // Instant = first render of this file: skip the debounce.
 void contentPipelinePushDocument(bool instant);
 
+// MDN: call on NPPN_BUFFERACTIVATED when the active buffer is not markdown
+// (or the feature is off for it): clear the preview and show a placeholder
+// instead of keeping the previous file frozen on screen (user report).
+void contentPipelinePushPlaceholder(const char* reasonUtf8);
+
 // MDN: call when the WebView2 host page finished loading — flushes content
 // that arrived before the JS core booted.
 void contentPipelineOnPageReady();

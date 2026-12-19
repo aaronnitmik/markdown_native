@@ -209,6 +209,31 @@ void showPanel(bool show) {
 
 bool isPanelVisible() { return g_visible; }
 
+bool panelRestoredByHost() {
+    // MDN: no NPPM_DMMGETPOS in the vendored headers (NPPMSG+36 exists in
+    // newer N++ only) — detect the host-restored state directly: the panel
+    // window is visible on screen while our own toggle flag says hidden.
+    // N++ restores PluginDlg isVisible="yes" from config.xml after
+    // NPPN_DMMREGASDCKDLG, before NPPN_READY (menu check and
+    // toggle state were out of sync on startup).
+    if (g_panel == nullptr || g_visible) {
+        return false;
+    }
+    return IsWindowVisible(g_panel) == TRUE;
+}
+
+void adoptRestoredPanel() {
+    g_visible = true;
+    // The WebView2 controller was created for a hidden window in the worst
+    // case; re-fit it to the current client size.
+    if (g_webviewReady) {
+        RECT rc{};
+        GetClientRect(g_panel, &rc);
+        resizeWebview2(rc.right - rc.left, rc.bottom - rc.top);
+    }
+    utils::Log::info("panel adopted: host-restored visibility accepted");
+}
+
 HWND panelHandle() { return g_panel; }
 
 void applyDarkMode(bool dark) {

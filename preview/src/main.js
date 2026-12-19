@@ -177,6 +177,19 @@ export function boot(container, bridge, options = {}) {
       } else if (msg.type === 'setTheme') {
         state.theme = msg.theme;
         container.dataset.theme = msg.theme;
+      } else if (msg.type === 'setPlaceholder') {
+        // MDN: active buffer is not markdown — clear the stale preview and
+        // show a hint (preview kept showing the previous file
+        // after closing/switching tabs).
+        state.sectionsState = new Map();
+        container.innerHTML = '';
+        const hint = document.createElement('div');
+        hint.className = 'mdn-placeholder';
+        hint.textContent = msg.reason || 'Not a Markdown file';
+        container.appendChild(hint);
+        window.scrollTo(0, 0);
+        state.suppressPreviewScrollReports = true;
+        setTimeout(() => { state.suppressPreviewScrollReports = false; }, kPreviewIgnoreAfterRefreshMs);
       }
     });
   }

@@ -218,10 +218,28 @@ extern "C" __declspec(dllexport) void beNotified(SCNotification* notify) {
                 // startup.
                 mn::highlight::setHighlightEnabled(true);
                 mn::highlight::restyleDocument();
+            } else {
+                // MDN: the active buffer at startup is not markdown (e.g.
+                // a .txt opened from the command line) — show the
+                // placeholder instead of a stale/empty panel.
+                mn::render::contentPipelinePushPlaceholder(
+                    mn::npp::isMarkdownBuffer()
+                        ? "Preview disabled for this file"
+                        : "Not a Markdown file");
+            }
+            // MDN: user report — "editing mode does not turn on
+            // automatically when opening a .md file". Notepad++ restores
+            // the docked panel visibility itself (config.xml PluginDlg
+            // isVisible="yes") AFTER NPPN_READY, so the adopt attempt below
+            // usually finds IsWindowVisible still false; the re-check on
+            // NPPN_BUFFERACTIVATED catches it. Keep the READY check for the
+            // (rare) host that shows the panel before READY.
+            if (mn::render::panelRestoredByHost()) {
+                mn::render::adoptRestoredPanel();
             }
             mn::npp::nppSend(NPPM_SETMENUITEMCHECK,
                              mn::main::funcItems()[mn::main::togglePreviewFuncIndex()]._cmdID,
-                             FALSE);
+                             mn::render::isPanelVisible() ? TRUE : FALSE);
             mn::main::updateMenuChecksPublic();
             break;
         }
@@ -233,15 +251,35 @@ extern "C" __declspec(dllexport) void beNotified(SCNotification* notify) {
             break;
         }
         case NPPN_BUFFERACTIVATED:
+            // MDN: N++ restores the docked panel (config.xml PluginDlg
+            // isVisible="yes") AFTER NPPN_READY — at READY time
+            // IsWindowVisible(g_panel) is still false, so the adopt attempt
+            // there fails. Re-check on every buffer activation: the first
+            // one after startup finds the panel shown by the host and adopts
+            // it (syncs g_visible + the menu check; the toggle
+            // state lied on startup).
+            if (mn::render::panelRestoredByHost()) {
+                mn::render::adoptRestoredPanel();
+                mn::npp::nppSend(
+                    NPPM_SETMENUITEMCHECK,
+                    mn::main::funcItems()[mn::main::togglePreviewFuncIndex()]._cmdID,
+                    TRUE);
+            }
             // MDN: new document in focus — push it instantly. The per-file
             // switch gates both the preview feed and the
-            // highlighting; disabled files keep the previous preview frozen.
+            // highlighting; non-markdown files get a placeholder so the
+            // panel does not keep showing the previous file (user report:
+            // switching/closing tabs left the stale preview in place).
             if (mn::main::featureActiveForActiveBufferPublic()) {
                 mn::render::contentPipelinePushDocument(true);
                 // M5 (ADR-0002): style the markdown source in the editor.
                 mn::highlight::restyleDocument();
             } else {
                 mn::highlight::setHighlightEnabled(false);
+                mn::render::contentPipelinePushPlaceholder(
+                    mn::npp::isMarkdownBuffer()
+                        ? "Preview disabled for this file"
+                        : "Not a Markdown file");
             }
             mn::main::updateMenuChecksPublic();
             break;
