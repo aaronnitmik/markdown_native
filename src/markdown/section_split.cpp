@@ -79,9 +79,15 @@ std::vector<Line> splitLines(std::string_view text) {
     while (offset <= static_cast<int64_t>(text.size())) {
         const auto nl = text.find('\n', static_cast<size_t>(offset));
         const auto lineEnd = (nl == std::string_view::npos) ? text.size() : nl;
-        lines.push_back(
-            {text.substr(static_cast<size_t>(offset), lineEnd - static_cast<size_t>(offset)),
-             offset, number});
+        std::string_view line = text.substr(
+            static_cast<size_t>(offset), lineEnd - static_cast<size_t>(offset));
+        // MDN: strip a trailing '\r' (CRLF files) — the classifiers below
+        // treat '\r' as regular text, so "```\r" would never close a fence
+        // and "\r" would not count as a blank line.
+        if (!line.empty() && line.back() == '\r') {
+            line.remove_suffix(1);
+        }
+        lines.push_back({line, offset, number});
         ++number;
         if (nl == std::string_view::npos) {
             break;

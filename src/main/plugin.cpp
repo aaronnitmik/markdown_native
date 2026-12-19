@@ -119,7 +119,10 @@ void cmdEnableForCurrentFile() {
         const bool nowActive = next == 1;
         utils::Log::info(std::string("feature toggle for ") +
                          utils::wideToUtf8(path) + ": " + (nowActive ? "on" : "off"));
-        // Apply to highlighting immediately; refresh the preview content.
+        // Apply to highlighting immediately (setHighlightEnabled restyles
+        // the editor window on enable and restores the buffer lexer on
+        // disable — the hotkey's visible effect, user requirement);
+        // refresh the preview content on enable.
         highlight::setHighlightEnabled(nowActive && npp::isMarkdownBuffer());
         if (nowActive) {
             render::contentPipelinePushDocument(true);
@@ -201,8 +204,20 @@ extern "C" __declspec(dllexport) void beNotified(SCNotification* notify) {
                              SC_MOD_INSERTTEXT | SC_MOD_DELETETEXT);
             // MDN: the file opened from the command line activated BEFORE
             // NPPN_READY — push it now so the first paint is not missed.
+            // The earlier NPPN_BUFFERACTIVATED ran with no settings loaded
+            // (and its restyle went nowhere) — restyle here too: without
+            // this the editor-window highlighting (the hotkey's visible
+            // effect) never applied on startup.
             if (mn::main::featureActiveForActiveBufferPublic()) {
                 mn::render::contentPipelinePushDocument(true);
+                // MDN: the pre-READY NPPN_BUFFERACTIVATED ran with no
+                // settings loaded, took featureActiveForActiveBufferPublic()
+                // for false and DISABLED highlighting via the else branch
+                // (g_enabled=false). Re-enable here, then restyle — without
+                // this the editor-window highlighting never applied on
+                // startup.
+                mn::highlight::setHighlightEnabled(true);
+                mn::highlight::restyleDocument();
             }
             mn::npp::nppSend(NPPM_SETMENUITEMCHECK,
                              mn::main::funcItems()[mn::main::togglePreviewFuncIndex()]._cmdID,

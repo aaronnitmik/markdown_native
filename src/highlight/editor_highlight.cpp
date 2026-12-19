@@ -247,7 +247,11 @@ void restyleDocument() {
 
         const std::vector<StyleRun> runs = styleMarkdown(buf);
 
-        npp::sciSend(SCI_STARTSTYLING, 0, 0);
+        // MDN: mask 31 (0x1F) = apply all 5 low bits of the style byte —
+        // with mask 0 SCI_SETSTYLING is a no-op (ScintillaDoc/ScintillaUsage:
+        // SciTE sends SCI_STARTSTYLING(start, 31) before SETSTYLING runs;
+        // the mask selects WHICH style bits SETSTYLING may change).
+        npp::sciSend(SCI_STARTSTYLING, 0, 31);
         int pos = 0;
         for (const StyleRun& r : runs) {
             if (r.start > pos) {

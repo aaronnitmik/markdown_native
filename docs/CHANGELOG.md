@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.6.1 — 2026-12-19
+
+- Fixed highlighting on startup and section detection with Windows line endings.
+
 ## 0.6.0 — 2026-12-19
 
 - Added section-based scrolling from editor to preview, a scroll sync toggle and persistent per-file settings.

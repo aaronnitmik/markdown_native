@@ -32,6 +32,26 @@ TEST(Sections, HeadingInsideFenceIsIgnored) {
     EXPECT_EQ(sections[0].startOffset, doc.find("# Real"));
 }
 
+// MDN: regression — CRLF documents used to collapse into ONE section: the
+// trailing '\r' made "```\r" never close a fence (and "\r" never blank),
+// so everything after the first fence was swallowed as fence content.
+TEST(Sections, CrlfFenceClosesAndHeadingsStillSplit) {
+    const std::string doc =
+        "## A\r\n\r\ntext\r\n\r\n```\r\ncode\r\n```\r\n\r\n## B\r\n\r\nmore\r\n";
+    const auto sections = splitSections(doc);
+    ASSERT_EQ(sections.size(), 2u);
+    EXPECT_EQ(sections[0].startOffset, 0);
+    EXPECT_EQ(sections[1].startOffset, doc.find("## B"));
+}
+
+TEST(Sections, CrlfSetextAndBlankLines) {
+    // "\r"-only lines must count as blank so setext underlines work on CRLF.
+    const std::string doc = "para\r\nTitle\r\n=====\r\nbody\r\n";
+    const auto sections = splitSections(doc);
+    ASSERT_EQ(sections.size(), 2u);
+    EXPECT_EQ(sections[1].startOffset, doc.find("Title"));
+}
+
 TEST(Sections, TildeFence) {
     const std::string doc = "~~~\n# nope\n~~~\nafter\n";
     const auto sections = splitSections(doc);
