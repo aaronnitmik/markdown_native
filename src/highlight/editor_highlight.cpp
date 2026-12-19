@@ -32,10 +32,6 @@ namespace {
 // use (SCI_GETLEXER returns an opaque int id in Scintilla 5, not a pointer —
 // restorable path is NPPM_CREATELEXER by name).
 char g_savedLexerName[64]{};
-// MDN: Lexer we created for styling (kept to avoid repeated creation).
-void* g_nullLexer = nullptr;
-// MDN: true once g_nullLexer was obtained or found unobtainable.
-bool g_nullLexerResolved = false;
 
 constexpr int kBaseFontSize = 11; // pt; heading sizes are relative to this
 
@@ -60,23 +56,22 @@ bool ourLexerInstalled() {
     return strcmp(lang, "null") == 0;
 }
 
-// MDN: obtain the plain-text (null) lexer via NPPM_CREATELEXER. Returns
-// nullptr on N++ versions without that message — the caller degrades to
-// "no highlighting" rather than crash.
-void* obtainNullLexer() {
-    if (g_nullLexerResolved) {
-        return g_nullLexer;
-    }
-    g_nullLexerResolved = true;
+// MDN: create a FRESH null lexer for every install. Scintilla 5 owns and
+// Release()es whatever SCI_SETILEXER received, so a cached ILexer5*
+// becomes a dangling pointer the moment the next SETILEXER replaces it —
+// re-installing that stale pointer corrupted the heap and crashed N++
+// (0xc0000374) on the 3rd Ctrl+Alt+M toggle (off → on → off). Never cache
+// the result across installs (the old g_nullLexer cache did exactly that).
+void* createNullLexer() {
     // NPPM_CREATELEXER(0, const wchar_t* name) -> void* ILexer5 (N++ ≥ 8.7).
-    g_nullLexer = reinterpret_cast<void*>(
+    void* lexer = reinterpret_cast<void*>(
         npp::nppSend(NPPM_CREATELEXER, 0,
                      reinterpret_cast<LPARAM>(L"null")));
-    if (g_nullLexer == nullptr) {
+    if (lexer == nullptr) {
         utils::Log::error(
             "highlight: NPPM_CREATELEXER returned null — highlighting disabled");
     }
-    return g_nullLexer;
+    return lexer;
 }
 
 // MDN: palette from the N++ default editor colors + StackEdit look.
@@ -182,7 +177,10 @@ void setHighlightEnabled(bool enabled) {
     g_enabled = enabled;
     if (!g_enabled && g_active) {
         // Restore the buffer's own lexer by recreating it via NPPM_CREATELEXER
-        // (a captured ILexer5* is not retrievable in Scintilla 5).
+        // (a captured ILexer5* is not retrievable in Scintilla 5). MDN: the
+        // replacement must be a FRESH object — Scintilla 5 owns and Release()es
+        // the lexer SETILEXER receives, and our own null lexer from the enable
+        // step is destroyed by this very call.
         if (g_savedLexerName[0] != '\0') {
             std::wstring wide(mn::utils::utf8ToWide(g_savedLexerName));
             void* lex = reinterpret_cast<void*>(
@@ -220,7 +218,7 @@ void restyleDocument() {
         // MDN: install our plain lexer once per buffer; Scintilla stops
         // styling the document itself and our style bytes stick.
         if (!g_active) {
-            void* nullLexer = obtainNullLexer();
+            void* nullLexer = createNullLexer();
             if (nullLexer == nullptr) {
                 return; // older N++ — degrade to no highlighting
             }

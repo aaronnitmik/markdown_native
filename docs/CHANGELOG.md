@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.6.4 — 2026-12-19
+
+- Fixed a crash when repeatedly toggling highlighting and corrected scrolling back to the top of a document.
+
 ## 0.6.3 — 2026-12-19
 
 - Cleared stale preview content when opening empty documents and improved scroll alignment.

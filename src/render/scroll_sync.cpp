@@ -52,9 +52,17 @@ bool editorToSectionCoords(int firstVisibleLine, int linesOnScreen,
     if (g_layout.sections.empty() || g_layout.editorSections.empty()) {
         return false;
     }
-    // The anchor line: top of the viewport plus one third of the screen —
-    // StackEdit anchors on the section around the visible middle.
-    const int anchorLine = firstVisibleLine + (linesOnScreen > 0 ? linesOnScreen / 3 : 0);
+    // MDN: sync the FIRST VISIBLE LINE, not "a third of the screen down".
+    // StackEdit anchored a third of the viewport down because both of its
+    // panes were pixel-based; here the editor anchor is in LINES and the
+    // preview anchor in PIXELS, so "a third of the editor screen" and
+    // "a third of the preview screen" are DIFFERENT document points — the
+    // asymmetric offsets stacked up and the preview never returned to the
+    // top when the editor scrolled back (with the editor on
+    // line 0 the first anchor sat ~9 lines into section 0, posInSection
+    // ≈ 0.39, and the preview stayed scrolled deep into the document).
+    const int anchorLine = firstVisibleLine;
+    (void)linesOnScreen;
     const size_t count = g_layout.editorSections.size();
     for (size_t i = 0; i < count; ++i) {
         const auto& s = g_layout.editorSections[i];
@@ -79,14 +87,17 @@ bool editorToSectionCoords(int firstVisibleLine, int linesOnScreen,
 // first-visible-line. Returns false when no mapping is possible.
 bool sectionCoordsToEditorLine(int sectionIdx, double posInSection,
                                 int* firstVisibleLine, int linesOnScreen) {
+    (void)linesOnScreen; // MDN: kept for symmetry; the anchor is the line itself
     if (sectionIdx < 0 || static_cast<size_t>(sectionIdx) >= g_layout.editorSections.size()) {
         return false;
     }
     const auto& s = g_layout.editorSections[static_cast<size_t>(sectionIdx)];
     const int heightLines = s.endLine - s.startLine;
     const double anchor = s.startLine + posInSection * heightLines;
-    // The anchor sits a third of the screen down — compensate.
-    int line = static_cast<int>(std::lround(anchor)) - (linesOnScreen > 0 ? linesOnScreen / 3 : 0);
+    // MDN: symmetric with the editor→preview leg — the anchor IS the target
+    // first-visible line (no viewport-third compensation; see
+    // editorToSectionCoords).
+    int line = static_cast<int>(std::lround(anchor));
     if (line < 0) line = 0;
     if (line > g_layout.editorLineCount) line = g_layout.editorLineCount;
     *firstVisibleLine = line;

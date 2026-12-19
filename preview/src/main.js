@@ -84,15 +84,21 @@ function sectionElements() {
   return Array.from(state.container.querySelectorAll('.mdn-section'));
 }
 
-// The fraction of the viewport an anchor sits from the top (StackEdit anchors
-// the sync point a third of the screen down; both legs must use the SAME
-// fraction or the panels drift by the difference — scrolling
-// the editor back to the top left the preview ~1/3 into the document).
-const kScrollAnchorFraction = 1 / 3;
+// The anchor point used by BOTH legs of the scroll sync: the TOP of the
+// viewport (the first visible line ↔ the top pixel of the preview).
+// MDN: StackEdit anchored a third of the viewport down — valid there
+// because both of its panes measured in PIXELS. Here the editor anchor is
+// in LINES (~9 lines for a third of the screen) while the preview anchor
+// in PIXELS (~250px) — different document points, and the asymmetric
+// offsets stacked up: with the editor scrolled fully to the top, the
+// editor leg still reported posInSection ≈ 0.39 and the preview never
+// returned to the top of the document. Syncing the top makes both legs
+// agree exactly.
+const kScrollAnchorFraction = 0;
 
 // Maps a preview scrollTop to {sectionIdx, posInSection} — the same linear
 // interpolation StackEdit uses (section containing the offset, position
-// relative inside it). The anchor is a third of the viewport below the top.
+// relative inside it). The anchor is the top of the viewport.
 function scrollTopToSectionCoords(scrollTop) {
   const els = sectionElements();
   const containerTop = state.container.getBoundingClientRect().top + window.scrollY;
@@ -111,9 +117,9 @@ function scrollTopToSectionCoords(scrollTop) {
 }
 
 // Applies {sectionIdx, posInSection} from the editor to the preview scroll.
-// The target is where the anchor (a third of the viewport down) lands, so
-// the section position shown at the top of the editor viewport appears a
-// third of the way down the preview too — symmetric with the C++ leg.
+// The target places the anchor point (the section position the editor's
+// first visible line maps to) at the TOP of the preview viewport —
+// symmetric with the C++ leg, which anchors on the first visible line.
 function applyPreviewScroll(sectionIdx, posInSection) {
   const els = sectionElements();
   if (!els.length || sectionIdx < 0 || sectionIdx >= els.length) return;
