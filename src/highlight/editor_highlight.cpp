@@ -168,6 +168,38 @@ void applyPalette() {
 
 } // namespace
 
+// MDN: copy STYLE_DEFAULT attributes onto every slot we own. Used when we
+// stop styling a buffer: our heading slot carried a larger font (taller line
+// metrics) and the code slot a different font face; both must go back to the
+// N++ default before the control is returned, or the line spacing stays
+// inflated until N++ rebuilds its style table on the next buffer activation.
+void resetOwnedSlotsToDefault() {
+    // Read every relevant attribute of STYLE_DEFAULT and mirror it.
+    const int defSize = static_cast<int>(
+        npp::sciSend(SCI_STYLEGETSIZE, STYLE_DEFAULT, 0));
+    char defFont[128]{};
+    npp::sciSend(SCI_STYLEGETFONT, STYLE_DEFAULT,
+                 reinterpret_cast<LPARAM>(defFont));
+    const COLORREF defFore = static_cast<COLORREF>(
+        npp::sciSend(SCI_STYLEGETFORE, STYLE_DEFAULT, 0));
+    const COLORREF defBack = static_cast<COLORREF>(
+        npp::sciSend(SCI_STYLEGETBACK, STYLE_DEFAULT, 0));
+
+    const int slots[] = {kStyleHeading, kStyleMarker,  kStyleEmphasis,
+                         kStyleStrong,  kStyleCode,    kStyleQuote,
+                         kStyleLink};
+    for (const int slot : slots) {
+        npp::sciSend(SCI_STYLESETSIZE, static_cast<WPARAM>(slot), defSize);
+        npp::sciSend(SCI_STYLESETFONT, static_cast<WPARAM>(slot),
+                     reinterpret_cast<LPARAM>(defFont));
+        npp::sciSend(SCI_STYLESETBOLD, static_cast<WPARAM>(slot), FALSE);
+        npp::sciSend(SCI_STYLESETITALIC, static_cast<WPARAM>(slot), FALSE);
+        npp::sciSend(SCI_STYLESETUNDERLINE, static_cast<WPARAM>(slot), FALSE);
+        npp::sciSend(SCI_STYLESETFORE, static_cast<WPARAM>(slot), defFore);
+        npp::sciSend(SCI_STYLESETBACK, static_cast<WPARAM>(slot), defBack);
+    }
+}
+
 bool isHighlightActive() { return g_active; }
 
 // MDN: no isMarkdownBuffer() gate in setHighlightEnabled/restyleDocument.
@@ -197,6 +229,18 @@ void setHighlightEnabled(bool enabled) {
             }
             g_savedLexerName[0] = '\0';
         }
+        // MDN: user report — after toggling highlighting off the line spacing
+        // stayed larger than the N++ default until a tab switch. Root cause:
+        // the heading style slot (1) kept its enlarged font (kBaseFontSize+3)
+        // and its font name; SCI_CLEARDOCUMENTSTYLE resets style BYTES but not
+        // style DEFINITIONS. Scintilla computes the line height from the tallest
+        // style DEFINITION, so the enlarged heading slot kept inflating every
+        // line even with no bytes styled by it. N++ rebuilds its own style
+        // table only on buffer activation — hence the tab-switch workaround.
+        // Fix: before returning the control, copy STYLE_DEFAULT's attributes
+        // (size, font name, bold/italic/underline off, default fore/back) onto
+        // every slot we own — restores the exact N++ default line metrics.
+        resetOwnedSlotsToDefault();
         npp::sciSend(SCI_CLEARDOCUMENTSTYLE);
         g_active = false;
         g_styledSci = nullptr;

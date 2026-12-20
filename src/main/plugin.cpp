@@ -153,7 +153,7 @@ void cmdToggleScrollSync() {
 void cmdAbout() {
     try {
         MessageBoxW(npp::g_nppData._nppHandle,
-                    L"MarkdownNative 0.6.6\n"
+                    L"MarkdownNative 0.6.7\n"
                     L"WYSIWYG Markdown editor for Notepad++\n"
                     L"Display core: StackEdit port (Apache-2.0)\n"
                     L"https://github.com/benweet/stackedit",

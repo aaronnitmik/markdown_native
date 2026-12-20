@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.6.7 — 2026-12-20
+
+- Restored normal line spacing immediately after disabling Markdown highlighting.
+
 ## 0.6.6 — 2026-12-19
 
 - Fixed **Ctrl+Alt+M** for Markdown content in files with other extensions.
