@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.6.9 — 2026-12-20
+
+- Added **Ctrl+Alt+P** for Toggle Preview. Reassign it in the Notepad++ Shortcut Mapper.
+
 ## 0.6.8 — 2026-12-20
 
 - Fixed a closed preview panel reopening when Notepad++ restarted.

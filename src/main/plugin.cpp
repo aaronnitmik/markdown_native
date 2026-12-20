@@ -18,11 +18,12 @@
 namespace mn::main {
 namespace {
 
-// [0] Toggle Preview, [1] sep, [2] Enable for Current File (Ctrl+Alt+M),
+// [0] Toggle Preview (Ctrl+Alt+P), [1] sep, [2] Enable for Current File (Ctrl+Alt+M),
 // [3] Synchronize Scrolling, [4] sep, [5] About.
 constexpr int kFuncCount = 6;
 FuncItem g_funcItems[kFuncCount]{};
-ShortcutKey g_enableShortcut{true, true, false, 'M'}; // Ctrl+Alt+M
+ShortcutKey g_togglePreviewShortcut{true, true, false, 'P'}; // Ctrl+Alt+P
+ShortcutKey g_enableShortcut{true, true, false, 'M'};        // Ctrl+Alt+M
 
 constexpr int kTogglePreviewIndex = 0;
 constexpr int kEnableIndex = 2;
@@ -75,8 +76,11 @@ void markReady() {
 
 void fillFuncItems() {
     // [0] Toggle Preview — also the docked panel toggle (dlgID in DockedWidgetData).
+    // Ctrl+Alt+P default (free in N++ default tables; remappable via native
+    // Shortcut Mapper, conflicts resolved by N++ itself).
     wcscpy_s(g_funcItems[0]._itemName, L"Toggle Preview");
     g_funcItems[0]._pFunc = cmdTogglePreview;
+    g_funcItems[0]._pShKey = &g_togglePreviewShortcut;
 
     // [1] separator
     g_funcItems[1]._pFunc = nullptr;
@@ -175,7 +179,7 @@ void cmdToggleScrollSync() {
 void cmdAbout() {
     try {
         MessageBoxW(npp::g_nppData._nppHandle,
-                    L"MarkdownNative 0.6.8\n"
+                    L"MarkdownNative 0.6.9\n"
                     L"WYSIWYG Markdown editor for Notepad++\n"
                     L"Display core: StackEdit port (Apache-2.0)\n"
                     L"https://github.com/benweet/stackedit",
