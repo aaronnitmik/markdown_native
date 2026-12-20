@@ -11,6 +11,13 @@ namespace mn::settings {
 
 struct Settings {
     bool scrollSyncEnabled = true; // preview <-> editor scroll synchronization
+    // Preview panel visibility across restarts. Own INI flag instead of the
+    // N++ config.xml PluginDlg isVisible: registering a docked tab in a hidden
+    // container makes N++ show the container on registration (viewDockedWidget
+    // calls doDialog() with willBeShown=true default), which would resurrect
+    // the panel on every start. Lazy registration: NPPN_READY creates the
+    // panel only when this flag is true.
+    bool previewPanelVisible = true;
 };
 
 // Loads the INI (defaults when missing/corrupt). Call once on NPPN_READY

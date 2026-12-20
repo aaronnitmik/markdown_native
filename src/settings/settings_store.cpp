@@ -15,6 +15,7 @@ constexpr wchar_t kSectionSettings[] = L"Settings";
 constexpr wchar_t kSectionPerFile[] = L"PerFile";
 
 constexpr wchar_t kKeyScrollSync[] = L"ScrollSync";
+constexpr wchar_t kKeyPreviewPanelVisible[] = L"PreviewPanelVisible";
 
 std::wstring g_iniPath;
 Settings g_settings;
@@ -45,6 +46,8 @@ void load(const std::wstring& configDir) {
     }
     g_settings.scrollSyncEnabled =
         GetPrivateProfileIntW(kSectionSettings, kKeyScrollSync, 1, g_iniPath.c_str()) != 0;
+    g_settings.previewPanelVisible =
+        GetPrivateProfileIntW(kSectionSettings, kKeyPreviewPanelVisible, 1, g_iniPath.c_str()) != 0;
 
     // [PerFile]: "path=0/1" lines. NamesList returns "key1\0key2\0...\0\0".
     wchar_t names[8192]{};
@@ -73,6 +76,9 @@ void save() {
     }
     WritePrivateProfileStringW(kSectionSettings, kKeyScrollSync,
                                g_settings.scrollSyncEnabled ? L"1" : L"0",
+                               g_iniPath.c_str());
+    WritePrivateProfileStringW(kSectionSettings, kKeyPreviewPanelVisible,
+                               g_settings.previewPanelVisible ? L"1" : L"0",
                                g_iniPath.c_str());
     // Rewrite the whole [PerFile] section.
     WritePrivateProfileStringW(kSectionPerFile, nullptr, nullptr, g_iniPath.c_str());

@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.6.8 — 2026-12-20
+
+- Fixed a closed preview panel reopening when Notepad++ restarted.
+
 ## 0.6.7 — 2026-12-20
 
 - Restored normal line spacing immediately after disabling Markdown highlighting.

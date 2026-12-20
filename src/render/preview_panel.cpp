@@ -5,8 +5,10 @@
 #include <string>
 
 #include "Docking.h"
+#include "dockingResource.h" // DMN_CLOSE (vendored N++ header)
 #include "Notepad_plus_msgs.h"
 #include "npp/npp_plugin_api.h"
+#include "settings/settings_store.h"
 #include "render/content_pipeline.h"
 #include "render/scroll_sync.h"
 #include "utils/log.h"
@@ -120,6 +122,20 @@ void tryInitWebview2() {
 
 LRESULT CALLBACK panelWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
     switch (msg) {
+    case WM_NOTIFY: {
+        // MDN: the docking container's caption close button routes through
+        // DMM_CLOSE to SendNotify(hClient, DMN_CLOSE). Persist the hidden
+        // state so the lazy registration on the next start keeps the panel
+        // closed (bug: panel resurrected on every N++ start).
+        const NMHDR* nmh = reinterpret_cast<const NMHDR*>(lParam);
+        if (nmh != nullptr && nmh->code == DMN_CLOSE) {
+            g_visible = false;
+            settings::currentMutable().previewPanelVisible = false;
+            settings::save();
+            utils::Log::info("panel closed via container caption; saved hidden");
+        }
+        return 0;
+    }
     case WM_PAINT: {
         PAINTSTRUCT ps{};
         const HDC hdc = BeginPaint(hwnd, &ps);
@@ -205,6 +221,12 @@ void showPanel(bool show) {
     }
     npp::nppSend(show ? NPPM_DMMSHOW : NPPM_DMMHIDE, 0, reinterpret_cast<LPARAM>(g_panel));
     g_visible = show;
+    // MDN: persist the visibility choice in our own INI: on the next start
+    // NPPN_READY registers the docked tab only when it was visible, keeping
+    // hidden containers hidden (N++ shows a container on first tab
+    // registration even when config.xml says isVisible="no").
+    settings::currentMutable().previewPanelVisible = show;
+    settings::save();
 }
 
 bool isPanelVisible() { return g_visible; }

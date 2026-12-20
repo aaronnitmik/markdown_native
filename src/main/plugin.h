@@ -31,4 +31,10 @@ bool featureActiveForActiveBufferPublic();
 // after a settings or buffer change.
 void updateMenuChecksPublic();
 
+// Flip the host-restore guard in cmdTogglePreview (called from NPPN_READY).
+// Before this, cmdTogglePreview only acts when our INI says the panel was
+// visible — N++ itself calls the toggle before NPPN_READY to restore a
+// config.xml PluginDlg marked isVisible="yes".
+void markReady();
+
 } // namespace mn::main

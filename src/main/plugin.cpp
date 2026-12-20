@@ -28,6 +28,12 @@ constexpr int kTogglePreviewIndex = 0;
 constexpr int kEnableIndex = 2;
 constexpr int kScrollSyncIndex = 3;
 
+// MDN: set to true in NPPN_READY. Notepad++ itself calls our toggle command
+// BEFORE NPPN_READY when config.xml has PluginDlg isVisible="yes" (it
+// restores docked panels in loadDockingParams via runPluginCommand). That
+// host-restore call must respect our own INI flag, not blindly show.
+bool g_ready = false;
+
 // Effective HIGHLIGHTING state for the ACTIVE buffer: markdown buffer and
 // no per-file off-switch (Ctrl+Alt+M). The PREVIEW itself now renders every
 // buffer (non-markdown files render as-is, no placeholders).
@@ -61,6 +67,12 @@ void updateMenuChecksPublic() {
     updateScrollSyncMenuCheck();
 }
 
+// MDN: flips the host-restore guard — beNotified is outside this namespace
+// (extern "C" export), so it reaches the flag through this helper.
+void markReady() {
+    g_ready = true;
+}
+
 void fillFuncItems() {
     // [0] Toggle Preview — also the docked panel toggle (dlgID in DockedWidgetData).
     wcscpy_s(g_funcItems[0]._itemName, L"Toggle Preview");
@@ -88,8 +100,18 @@ void fillFuncItems() {
 
 void cmdTogglePreview() {
     try {
+        // MDN: host-restore path. N++ calls the toggle before NPPN_READY to
+        // restore a panel that config.xml marks isVisible="yes". Our INI is
+        // the source of truth for the user's last choice (loaded early in
+        // setInfo): if the user closed the panel, ignore the host call —
+        // the panel stays lazily unregistered and hidden.
+        if (!g_ready && !mn::settings::current().previewPanelVisible) {
+            return;
+        }
         const bool show = !render::isPanelVisible();
         render::showPanel(show);
+        // showPanel persists the visibility to the INI (lazy registration on
+        // the next start prevents reopening a hidden panel).
         npp::nppSend(NPPM_SETMENUITEMCHECK, funcItems()[kTogglePreviewIndex]._cmdID,
                      show ? TRUE : FALSE);
     } catch (...) {
@@ -153,7 +175,7 @@ void cmdToggleScrollSync() {
 void cmdAbout() {
     try {
         MessageBoxW(npp::g_nppData._nppHandle,
-                    L"MarkdownNative 0.6.7\n"
+                    L"MarkdownNative 0.6.8\n"
                     L"WYSIWYG Markdown editor for Notepad++\n"
                     L"Display core: StackEdit port (Apache-2.0)\n"
                     L"https://github.com/benweet/stackedit",
@@ -175,6 +197,11 @@ int togglePreviewFuncIndex() { return kTogglePreviewIndex; }
 
 extern "C" __declspec(dllexport) void setInfo(NppData notepadPlusData) {
     mn::npp::g_nppData = notepadPlusData;
+    // MDN: early INI load — N++ may call cmdTogglePreview (host restore from
+    // config.xml PluginDlg isVisible="yes") BEFORE NPPN_READY, and that path
+    // must know the persisted visibility. NPPM_GETPLUGINSCONFIGDIR works as
+    // soon as _nppHandle is set. NPPN_READY loads settings again (idempotent).
+    mn::settings::load(mn::npp::pluginConfigDir());
     mn::main::fillFuncItems();
 }
 
@@ -200,7 +227,18 @@ extern "C" __declspec(dllexport) void beNotified(SCNotification* notify) {
             const std::wstring cfgDir = mn::npp::pluginConfigDir();
             mn::utils::Log::init(cfgDir, true);
             mn::settings::load(cfgDir);
-            mn::render::createPanel();
+            // host-restore calls before this are ignored per INI
+            mn::main::markReady();
+            // MDN: lazy panel registration (the panel came back
+            // visible on every N++ start even after closing it). Root cause:
+            // registering a docked tab in a hidden container makes N++ show
+            // the container (viewDockedWidget → doDialog(), willBeShown=true
+            // default) regardless of config.xml isVisible="no". Fix: create
+            // the panel at startup only when our own INI flag says it was
+            // visible; otherwise the first Toggle Preview registers it.
+            if (mn::settings::current().previewPanelVisible) {
+                mn::render::createPanel();
+            }
             mn::render::contentPipelineStart();
             // MDN: subscribe to SCN_MODIFIED with insert/delete flags —
             // N++ forwards only a subset by default.
@@ -221,13 +259,11 @@ extern "C" __declspec(dllexport) void beNotified(SCNotification* notify) {
                 mn::highlight::setHighlightEnabled(true);
                 mn::highlight::restyleDocument();
             }
-            // MDN: user report — "editing mode does not turn on
-            // automatically when opening a .md file". Notepad++ restores
-            // the docked panel visibility itself (config.xml PluginDlg
-            // isVisible="yes") AFTER NPPN_READY, so the adopt attempt below
-            // usually finds IsWindowVisible still false; the re-check on
-            // NPPN_BUFFERACTIVATED catches it. Keep the READY check for the
-            // (rare) host that shows the panel before READY.
+            // MDN: the host may restore the panel visibility itself
+            // (config.xml PluginDlg isVisible="yes") for the case where we
+            // did register at startup; adopt that state. With lazy
+            // registration (previewPanelVisible=false) there is no tab to
+            // restore and this stays a no-op.
             if (mn::render::panelRestoredByHost()) {
                 mn::render::adoptRestoredPanel();
             }
@@ -245,13 +281,10 @@ extern "C" __declspec(dllexport) void beNotified(SCNotification* notify) {
             break;
         }
         case NPPN_BUFFERACTIVATED:
-            // MDN: N++ restores the docked panel (config.xml PluginDlg
-            // isVisible="yes") AFTER NPPN_READY — at READY time
-            // IsWindowVisible(g_panel) is still false, so the adopt attempt
-            // there fails. Re-check on every buffer activation: the first
-            // one after startup finds the panel shown by the host and adopts
-            // it (syncs g_visible + the menu check; the toggle
-            // state lied on startup).
+            // MDN: if the host restored the panel after NPPN_READY (tab
+            // registered at startup, config.xml isVisible="yes"), adopt the
+            // shown state (sync g_visible + menu check). No-op when the
+            // panel was never registered (lazy registration).
             if (mn::render::panelRestoredByHost()) {
                 mn::render::adoptRestoredPanel();
                 mn::npp::nppSend(
