@@ -4,3 +4,6 @@
 *.rc text eol=crlf
 *.cmd text eol=crlf
 *.bat text eol=crlf
+# Golden HTML fixtures are compared byte-for-byte against markdown-it output,
+# which always emits LF — check them out with LF on every platform.
+preview/test/golden/** text eol=lf
