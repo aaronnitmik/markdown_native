@@ -1,11 +1,12 @@
 # MarkdownNative
 
 WYSIWYG Markdown editor for Notepad++: a port of the [StackEdit](https://github.com/benweet/stackedit)
-display core (markdown-it, section-based rendering, bidirectional scroll sync, clickable task-list checkboxes)
+display core (markdown-it, section-based rendering, bidirectional scroll sync)
 into a docked WebView2 panel. The source stays in Scintilla; the live preview sits right next to it.
 
 - Display core decision: [docs/adr/0001-stackedit-blueprint-webview2-port.md](docs/adr/0001-stackedit-blueprint-webview2-port.md)
 
+The preview updates as you type and follows the active document.
 
 ## Building
 
