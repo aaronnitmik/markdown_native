@@ -1,0 +1,61 @@
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: windows-latest
+    strategy:
+      matrix:
+        include:
+          - { arch: x64, preset: win-x64-release }
+          - { arch: x86, preset: win-x86-release }
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+
+      - name: Install preview dependencies
+        working-directory: preview
+        run: npm ci
+
+      - name: Configure
+        run: cmake --preset ${{ matrix.preset }} -DMDN_BUILD_TESTS=OFF
+
+      - name: Build
+        run: cmake --build --preset ${{ matrix.preset }} --config Release --target MarkdownNative
+
+      - name: Test preview core
+        shell: pwsh
+        run: |
+          node preview/test/sections.test.js
+          node preview/test/golden.test.js
+
+      - name: Package zip
+        run: cmake --build --preset ${{ matrix.preset }} --config Release --target package
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: MarkdownNative-${{ matrix.arch }}
+          path: build/${{ matrix.preset }}/dist/MarkdownNative-*.zip
+
+  publish:
+    needs: release
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+
+      - name: Create GitHub release
+        run: gh release create "${{ github.ref_name }}" dist/*.zip --generate-notes
+        env:
+          GH_TOKEN: ${{ github.token }}

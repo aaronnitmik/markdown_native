@@ -139,11 +139,10 @@ find_program(MDN_NODE_EXE node)
 if(MDN_NODE_EXE)
     message(STATUS "Node found: ${MDN_NODE_EXE} - preview bundle target enabled")
     if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/preview/node_modules")
-        # MDN: EXCLUDE_FROM_ALL — esbuild spawns a child process, which some
-        # sandboxed build environments forbid (EPERM); the plugin build must
-        # not fail because of it. Build explicitly:
+        # MDN: custom targets are not part of `ALL` unless requested, so the
+        # plugin build does not depend on Node/esbuild. Build explicitly:
         #   cmake --build --preset <preset> --target preview_bundle
-        add_custom_target(preview_bundle EXCLUDE_FROM_ALL
+        add_custom_target(preview_bundle
             COMMAND ${MDN_NODE_EXE} esbuild.config.mjs
             WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}/preview
             COMMENT "Building preview bundle (preview/ -> resources/preview/)")
@@ -166,6 +165,39 @@ target_include_directories(mdn_core PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/src)
 target_compile_options(mdn_core PRIVATE $<$<CXX_COMPILER_ID:MSVC>:/W4 /permissive- /utf-8>)
 # MDN: settings_store.cpp uses Win32 profile APIs — link nothing extra, but it
 # must see the Windows headers (included via windows.h in the source).
+
+# =============================================================================
+# Packaging: plugins/MarkdownNative/{DLL, loader, preview}
+# =============================================================================
+
+# MDN: version comes from the resource script (single source with About/CHANGELOG).
+file(READ "${CMAKE_CURRENT_SOURCE_DIR}/resources/MarkdownNative.rc" _mdn_rc_text)
+string(REGEX MATCH "VER_PRODUCTVERSION_STR[ \t]+\"([0-9]+\\.[0-9]+\\.[0-9]+)" _mdn_ver_match "${_mdn_rc_text}")
+if(_mdn_ver_match)
+    set(MDN_PACKAGE_VERSION "${CMAKE_MATCH_1}")
+else()
+    set(MDN_PACKAGE_VERSION "${PROJECT_VERSION}")
+endif()
+if(CMAKE_SIZEOF_VOID_P EQUAL 8)
+    set(MDN_PACKAGE_ARCH "x64")
+else()
+    set(MDN_PACKAGE_ARCH "x86")
+endif()
+
+set(MDN_PACKAGE_TARGET_ARGS
+    -DMDN_SOURCE_DIR=${CMAKE_CURRENT_SOURCE_DIR}
+    -DMDN_DLL_FILE=$<TARGET_FILE:MarkdownNative>
+    -DMDN_ARCH=${MDN_PACKAGE_ARCH}
+    -DMDN_OUTPUT_DIR=${CMAKE_BINARY_DIR}/dist
+    -DMDN_VERSION=${MDN_PACKAGE_VERSION})
+
+add_custom_target(package
+    COMMAND ${CMAKE_COMMAND} ${MDN_PACKAGE_TARGET_ARGS} -P ${CMAKE_CURRENT_SOURCE_DIR}/cmake/package.cmake
+    DEPENDS MarkdownNative
+    COMMENT "Packaging MarkdownNative-${MDN_PACKAGE_VERSION}-${MDN_PACKAGE_ARCH}.zip")
+if(TARGET preview_bundle)
+    add_dependencies(package preview_bundle)
+endif()
 
 # =============================================================================
 # Deployment helper

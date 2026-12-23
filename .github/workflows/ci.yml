@@ -17,6 +17,14 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+
+      - name: Install preview dependencies
+        working-directory: preview
+        run: npm ci
+
       - name: Configure (cmake preset)
         run: cmake --preset ${{ matrix.preset }}
 
@@ -29,9 +37,8 @@ jobs:
 
       - name: Package artifact
         run: cmake --build --preset ${{ matrix.preset }} --target package
-        continue-on-error: true # `package` target lands with M1
 
       - uses: actions/upload-artifact@v4
         with:
           name: MarkdownNative-${{ matrix.arch }}
-          path: build/${{ matrix.preset }}/MarkdownNative.dll
+          path: build/${{ matrix.preset }}/dist/MarkdownNative-*.zip
