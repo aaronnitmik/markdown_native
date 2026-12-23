@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.6.11 — 2026-12-23
+
+- Put the plugin DLL at the ZIP root for Notepad++ Plugins Admin. For manual installation, extract the archive into `plugins\MarkdownNative`.
+- Check the DLLs and preview files in each ZIP before publishing.
+
 ## 0.6.10 — 2026-12-23
 
 - Fixed section boundaries in documents containing Cyrillic, emoji and other non-ASCII characters. Unchanged sections now keep their place when neighboring sections change.

@@ -14,10 +14,11 @@ For source highlighting, use Notepad++ 8.7 or later.
 
 1. Check **? → About Notepad++** and download the ZIP matching **Notepad++**:
    `x64` for 64-bit or `x86` for 32-bit, regardless of your Windows architecture.
-2. Close all Notepad++ windows. Extract the `MarkdownNative` folder from the ZIP
-   into the `plugins` directory next to `notepad++.exe`. Keep the loader and
-   `preview` folder alongside the plugin DLL. The resulting path should be
-   `plugins\MarkdownNative\MarkdownNative.dll`.
+2. Close all Notepad++ windows. Create `plugins\MarkdownNative` next to
+   `notepad++.exe` and extract the ZIP contents into that folder. The plugin
+   DLL should be at `plugins\MarkdownNative\MarkdownNative.dll`, alongside
+   `WebView2Loader.dll` and the `preview` folder. For 0.6.10, extract into
+   `plugins` instead because that ZIP already contains the `MarkdownNative` folder.
 3. Restart Notepad++, open a Markdown file and press **Ctrl+Alt+P** if the
    preview is hidden.
 

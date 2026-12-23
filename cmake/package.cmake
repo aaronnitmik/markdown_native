@@ -47,12 +47,25 @@ set(zip "${MDN_OUTPUT_DIR}/MarkdownNative-${MDN_VERSION}-${MDN_ARCH}.zip")
 file(REMOVE "${zip}")
 
 execute_process(
-    COMMAND "${CMAKE_COMMAND}" -E tar cf "${zip}" --format=zip MarkdownNative
-    WORKING_DIRECTORY "${stage}"
+    # Plugins Admin creates the plugin directory itself.
+    COMMAND "${CMAKE_COMMAND}" -E tar cf "${zip}" --format=zip
+            MarkdownNative.dll WebView2Loader.dll preview README.md LICENSE docs
+    WORKING_DIRECTORY "${stage}/MarkdownNative"
     RESULT_VARIABLE tar_result)
 if(NOT tar_result EQUAL 0)
     message(FATAL_ERROR "Failed to create archive: ${zip}")
 endif()
 
+# Check the actual archive in both CI and release builds.
+execute_process(COMMAND "${CMAKE_COMMAND}" -E tar tf "${zip}"
+    OUTPUT_VARIABLE entries COMMAND_ERROR_IS_FATAL ANY)
+string(REPLACE "\r" "" entries "${entries}")
+string(REPLACE "\n" ";" entries "${entries}")
+foreach(required IN ITEMS MarkdownNative.dll WebView2Loader.dll preview/index.html preview/mdn-preview.js)
+    list(FIND entries "${required}" index)
+    if(index EQUAL -1)
+        message(FATAL_ERROR "Plugins Admin package missing ${required}: ${zip}")
+    endif()
+endforeach()
 file(REMOVE_RECURSE "${stage}")
 message(STATUS "Packaged: ${zip}")

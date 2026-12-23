@@ -1,7 +1,7 @@
 cmake_minimum_required(VERSION 3.24)
 
 project(MarkdownNative
-    VERSION 0.1.0
+    VERSION 0.6.11
     DESCRIPTION "WYSIWYG Markdown editor plugin for Notepad++ (StackEdit core port)"
     LANGUAGES CXX)
 
@@ -171,6 +171,8 @@ target_compile_options(mdn_core PRIVATE $<$<CXX_COMPILER_ID:MSVC>:/W4 /permissiv
 # =============================================================================
 
 # MDN: version comes from the resource script (single source with About/CHANGELOG).
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS
+    "${CMAKE_CURRENT_SOURCE_DIR}/resources/MarkdownNative.rc")
 file(READ "${CMAKE_CURRENT_SOURCE_DIR}/resources/MarkdownNative.rc" _mdn_rc_text)
 string(REGEX MATCH "VER_PRODUCTVERSION_STR[ \t]+\"([0-9]+\\.[0-9]+\\.[0-9]+)" _mdn_ver_match "${_mdn_rc_text}")
 if(_mdn_ver_match)
