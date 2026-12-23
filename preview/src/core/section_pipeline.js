@@ -35,8 +35,8 @@ export async function renderSection(sectionText, presetName) {
 // MDN: incremental render — the StackEdit diff-by-hash redraw.
 // `sections`: [{id, startOffset, endOffset, text}] (C++ supplies offsets).
 // `state`: Map sectionId → {hash, html, el} from the previous render.
-// Returns the list of DOM updates to apply: {sectionId, html} for changed or
-// new sections and {sectionId, removed: true} for deleted ones.
+// Returns the list of DOM updates to apply: {sectionId, hash, text} for
+// changed or new sections and {sectionId, removed: true} for deleted ones.
 export function diffSections(sections, previousState) {
   const updates = [];
   const seen = new Set();
@@ -59,39 +59,94 @@ export function diffSections(sections, previousState) {
   return updates;
 }
 
+function findSectionElement(container, sectionId) {
+  const wanted = String(sectionId);
+  for (const el of container.children) {
+    if (el.dataset && el.dataset.mdnSection === wanted) {
+      return el;
+    }
+  }
+  return null;
+}
+
 // MDN: apply updates to the preview DOM. Sections render as
 // div.mdn-section siblings inside #mdn-preview-content (mirrors StackEdit's
 // div.cl-preview-section).
+// `sections`: the complete ordered section list of the current document.
+// `previousState`: Map from the previous render (unchanged entries are kept
+// and re-ordered, never re-rendered).
 // `measure` (optional): called with {renderMs, sections} once all updates
 // have been applied — the WYSIWYG budget metric (≤100 ms).
-export function applySectionUpdates(container, updates, presetName, measure) {
+export function applySectionUpdates(
+  container,
+  sections,
+  updates,
+  presetName,
+  previousState = new Map(),
+  measure,
+) {
   const startedAt = performance.now();
-  const renderPromises = [];
+  const removedIds = [];
+  const changed = [];
   for (const update of updates) {
     if (update.removed) {
-      const el = container.querySelector(`[data-mdn-section="${update.sectionId}"]`);
-      if (el) el.remove();
-      continue;
+      removedIds.push(update.sectionId);
+    } else {
+      changed.push(update);
     }
-    renderPromises.push(
-      renderSection(update.text, presetName).then((html) => {
-        let el = container.querySelector(`[data-mdn-section="${update.sectionId}"]`);
-        if (!el) {
-          el = document.createElement('div');
-          el.className = 'mdn-section';
-          el.dataset.mdnSection = update.sectionId;
-          container.appendChild(el);
-        }
-        el.innerHTML = html;
-        return { sectionId: update.sectionId, hash: update.hash, html };
-      }),
-    );
   }
+  for (const id of removedIds) {
+    const el = findSectionElement(container, id);
+    if (el) el.remove();
+  }
+
+  const changedIds = new Set(changed.map((u) => u.sectionId));
+  const newState = new Map();
+  for (const section of sections) {
+    const prev = previousState.get(section.id);
+    if (prev && !changedIds.has(section.id)) {
+      newState.set(section.id, prev);
+    }
+  }
+
+  const renderPromises = changed.map((update) =>
+    renderSection(update.text, presetName).then((html) => {
+      let el = findSectionElement(container, update.sectionId);
+      if (!el) {
+        el = container.ownerDocument.createElement('div');
+        el.className = 'mdn-section';
+        el.dataset.mdnSection = String(update.sectionId);
+        container.appendChild(el);
+      }
+      el.innerHTML = html;
+      return { sectionId: update.sectionId, hash: update.hash, html, el };
+    }),
+  );
+
   return Promise.all(renderPromises).then((results) => {
-    const newState = new Map();
-    for (const r of results) newState.set(r.sectionId, r);
+    for (const r of results) {
+      newState.set(r.sectionId, { hash: r.hash, html: r.html, el: r.el });
+    }
+    // MDN: keep DOM order identical to the section list (new sections used
+    // to be appended at the end, which broke the preview order).
+    let cursor = container.firstElementChild;
+    for (const section of sections) {
+      const entry = newState.get(section.id);
+      const el = entry && entry.el
+        ? entry.el
+        : findSectionElement(container, section.id);
+      if (!el) continue;
+      if (el !== cursor) {
+        container.insertBefore(el, cursor || null);
+      } else {
+        cursor = cursor.nextElementSibling;
+      }
+    }
     if (measure) {
-      measure({ renderMs: Math.round(performance.now() - startedAt), sections: results.length });
+      measure({
+        renderMs: Math.round(performance.now() - startedAt),
+        sections: results.length,
+      });
     }
     return newState;
   });

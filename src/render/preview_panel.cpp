@@ -75,17 +75,34 @@ void onPreviewMessage(const std::string& json) {
             const size_t idPos = json.find("\"id\":", pos);
             const size_t hPos = json.find("\"height\":", pos);
             const size_t next = json.find("{\"id\"", pos + 1);
-            if (idPos == std::string::npos || hPos == std::string::npos ||
-                (next != std::string::npos && hPos > next)) {
+            const bool heightBeforeNext =
+                hPos != std::string::npos &&
+                (next == std::string::npos || hPos < next);
+            if (idPos == std::string::npos) {
                 break;
             }
-            ids.push_back(atoi(json.c_str() + idPos + 5));
-            heights.push_back(atoi(json.c_str() + hPos + 9));
+            // MDN: an empty section has no "height" key (only "id"), so a
+            // missing height must not break parsing of the remaining records
+            // (height 0 is correct for an empty section).
+            auto parseNum = [&](size_t keyEnd) -> int {
+                const char* p = json.c_str() + keyEnd;
+                if (*p == '"') {
+                    ++p;
+                }
+                return atoi(p);
+            };
+            if (hPos != std::string::npos && heightBeforeNext) {
+                heights.push_back(parseNum(hPos + 9));
+            } else {
+                heights.push_back(0);
+            }
+            ids.push_back(parseNum(idPos + 5));
             pos = next;
         }
-        if (!ids.empty()) {
-            scrollSyncOnSectionsChanged(ids.data(), heights.data(), ids.size());
-        }
+        // MDN: always hand the layout over, including an EMPTY section list:
+        // an emptied document used to keep the previous geometry, so scroll
+        // sync mapped stale sections.
+        scrollSyncOnSectionsChanged(ids.data(), heights.data(), ids.size());
     }
     // MDN: scroll-sync — preview scrolled: {sectionIdx, posInSection}.
     const size_t previewScrolledPos = json.find("\"previewScrolled\"");

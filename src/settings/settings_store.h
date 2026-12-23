@@ -18,6 +18,8 @@ struct Settings {
     // the panel on every start. Lazy registration: NPPN_READY creates the
     // panel only when this flag is true.
     bool previewPanelVisible = true;
+    // Diagnostic log (off by default in Release).
+    bool logEnabled = false;
 };
 
 // Loads the INI (defaults when missing/corrupt). Call once on NPPN_READY

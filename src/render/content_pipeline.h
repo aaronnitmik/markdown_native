@@ -19,6 +19,10 @@ void contentPipelineOnEditorChanged();
 // Instant = first render of this file: skip the debounce.
 void contentPipelinePushDocument(bool instant);
 
+// MDN: on-demand render of a large (> kLargeFileLimitBytes) document
+// when Notepad++ sends NPPN_FILESAVED.
+void contentPipelineRenderOnDemand();
+
 // MDN: call when the WebView2 host page finished loading — flushes content
 // that arrived before the JS core booted.
 void contentPipelineOnPageReady();

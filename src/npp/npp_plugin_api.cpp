@@ -19,6 +19,26 @@ bool isMarkdownBuffer() {
             }
         }
     }
+    // MDN: a buffer is also Markdown when the host language
+    // itself is Markdown (e.g. an untitled buffer the user switched to
+    // "Markdown"): extensions alone are not enough. The vendored LangType
+    // enum has no L_MARKDOWN constant, so compare the localized language name
+    // obtained through NPPM_GETLANGUAGENAME.
+    int langType = 0;
+    if (nppSend(NPPM_GETCURRENTLANGTYPE, 0, reinterpret_cast<LPARAM>(&langType))) {
+        const int len = static_cast<int>(
+            nppSend(NPPM_GETLANGUAGENAME, static_cast<WPARAM>(langType), 0));
+        if (len > 0) {
+            std::wstring buf(static_cast<size_t>(len) + 1, L'\0');
+            nppSend(NPPM_GETLANGUAGENAME, static_cast<WPARAM>(langType),
+                    reinterpret_cast<LPARAM>(buf.data()));
+            buf.resize(wcslen(buf.c_str()));
+            const std::string name = utils::toLowerAscii(utils::wideToUtf8(buf));
+            if (utils::startsWithAscii(name, "markdown")) {
+                return true;
+            }
+        }
+    }
     return false;
 }
 

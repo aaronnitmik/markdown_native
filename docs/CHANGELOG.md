@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.6.10 — 2026-12-23
+
+- Fixed section boundaries in documents containing Cyrillic, emoji and other non-ASCII characters. Unchanged sections now keep their place when neighboring sections change.
+- Fixed preview startup for paths that need URL encoding and prevented duplicate WebView2 initialization.
+- Applied the Notepad++ theme at startup and corrected scroll mapping for empty sections.
+- Restored automatic highlighting as the third state of the per-file toggle. Highlighting now handles embedded NUL characters and refreshes after Replace All.
+- Refresh the preview on save for documents over 2 MiB. Diagnostic logging is off by default in Release builds.
+- Blocked `data:` URLs in preview content.
+- Added JavaScript tests to CTest and bundled the preview in the installable ZIP for x64 and x86.
+
 ## 0.6.9 — 2026-12-20
 
 - Added **Ctrl+Alt+P** for Toggle Preview. Reassign it in the Notepad++ Shortcut Mapper.

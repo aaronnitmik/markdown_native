@@ -52,7 +52,7 @@ bool ourLexerInstalled() {
     // MDN: Scintilla reports the lexer language as a narrow (ANSI/UTF-8)
     // string — a wchar_t buffer here reads garbage.
     char lang[32]{};
-    npp::sciSend(SCI_GETLEXERLANGUAGE, 0, reinterpret_cast<LPARAM>(lang));
+    SendMessage(g_styledSci, SCI_GETLEXERLANGUAGE, 0, reinterpret_cast<LPARAM>(lang));
     return strcmp(lang, "null") == 0;
 }
 
@@ -117,14 +117,15 @@ Palette currentPalette() {
 
 void applyPalette() {
     const Palette p = currentPalette();
+    const HWND sci = npp::activeScintilla();
 
-    auto setFore = [](int style, COLORREF c) {
-        npp::sciSend(SCI_STYLESETFORE, static_cast<WPARAM>(style),
-                     static_cast<LPARAM>(c));
+    auto setFore = [sci](int style, COLORREF c) {
+        SendMessage(sci, SCI_STYLESETFORE, static_cast<WPARAM>(style),
+                    static_cast<LPARAM>(c));
     };
-    auto setBack = [](int style, COLORREF c) {
-        npp::sciSend(SCI_STYLESETBACK, static_cast<WPARAM>(style),
-                     static_cast<LPARAM>(c));
+    auto setBack = [sci](int style, COLORREF c) {
+        SendMessage(sci, SCI_STYLESETBACK, static_cast<WPARAM>(style),
+                    static_cast<LPARAM>(c));
     };
 
     // Slot 0 mirrors the default text (font/size from STYLE_DEFAULT).
@@ -136,69 +137,94 @@ void applyPalette() {
     setFore(kStyleHeading, p.heading);
     setBack(kStyleHeading, static_cast<COLORREF>(
         npp::nppSend(NPPM_GETEDITORDEFAULTBACKGROUNDCOLOR, 0, 0)));
-    npp::sciSend(SCI_STYLESETBOLD, kStyleHeading, TRUE);
-    npp::sciSend(SCI_STYLESETSIZE, kStyleHeading, kBaseFontSize + 3);
+    SendMessage(sci, SCI_STYLESETBOLD, kStyleHeading, TRUE);
+    SendMessage(sci, SCI_STYLESETSIZE, kStyleHeading, kBaseFontSize + 3);
 
     setFore(kStyleMarker, p.marker);
-    npp::sciSend(SCI_STYLESETBOLD, kStyleMarker, FALSE);
-    npp::sciSend(SCI_STYLESETSIZE, kStyleMarker, kBaseFontSize);
+    SendMessage(sci, SCI_STYLESETBOLD, kStyleMarker, FALSE);
+    SendMessage(sci, SCI_STYLESETSIZE, kStyleMarker, kBaseFontSize);
 
     setFore(kStyleEmphasis, p.emphasis);
-    npp::sciSend(SCI_STYLESETITALIC, kStyleEmphasis, TRUE);
-    npp::sciSend(SCI_STYLESETSIZE, kStyleEmphasis, kBaseFontSize);
+    SendMessage(sci, SCI_STYLESETITALIC, kStyleEmphasis, TRUE);
+    SendMessage(sci, SCI_STYLESETSIZE, kStyleEmphasis, kBaseFontSize);
 
     setFore(kStyleStrong, p.strong);
-    npp::sciSend(SCI_STYLESETBOLD, kStyleStrong, TRUE);
-    npp::sciSend(SCI_STYLESETSIZE, kStyleStrong, kBaseFontSize);
+    SendMessage(sci, SCI_STYLESETBOLD, kStyleStrong, TRUE);
+    SendMessage(sci, SCI_STYLESETSIZE, kStyleStrong, kBaseFontSize);
 
     setFore(kStyleCode, p.code);
     setBack(kStyleCode, p.codeBack);
-    npp::sciSend(SCI_STYLESETFONT, kStyleCode,
-                 reinterpret_cast<LPARAM>("Consolas"));
-    npp::sciSend(SCI_STYLESETSIZE, kStyleCode, kBaseFontSize);
+    SendMessage(sci, SCI_STYLESETFONT, kStyleCode,
+                reinterpret_cast<LPARAM>("Consolas"));
+    SendMessage(sci, SCI_STYLESETSIZE, kStyleCode, kBaseFontSize);
 
     setFore(kStyleQuote, p.quote);
-    npp::sciSend(SCI_STYLESETITALIC, kStyleQuote, TRUE);
-    npp::sciSend(SCI_STYLESETSIZE, kStyleQuote, kBaseFontSize);
+    SendMessage(sci, SCI_STYLESETITALIC, kStyleQuote, TRUE);
+    SendMessage(sci, SCI_STYLESETSIZE, kStyleQuote, kBaseFontSize);
 
     setFore(kStyleLink, p.link);
-    npp::sciSend(SCI_STYLESETUNDERLINE, kStyleLink, TRUE);
-    npp::sciSend(SCI_STYLESETSIZE, kStyleLink, kBaseFontSize);
+    SendMessage(sci, SCI_STYLESETUNDERLINE, kStyleLink, TRUE);
+    SendMessage(sci, SCI_STYLESETSIZE, kStyleLink, kBaseFontSize);
 }
 
-} // namespace
-
-// MDN: copy STYLE_DEFAULT attributes onto every slot we own. Used when we
-// stop styling a buffer: our heading slot carried a larger font (taller line
-// metrics) and the code slot a different font face; both must go back to the
-// N++ default before the control is returned, or the line spacing stays
-// inflated until N++ rebuilds its style table on the next buffer activation.
-void resetOwnedSlotsToDefault() {
-    // Read every relevant attribute of STYLE_DEFAULT and mirror it.
+// MDN: copy STYLE_DEFAULT attributes onto every slot we own on the given
+// Scintilla control. Style DEFINITIONS belong to the control, not the buffer,
+// so this must target the control we styled — not whichever one happens to be
+// active when the user switches tabs.
+void resetOwnedSlotsToDefault(HWND sci) {
+    if (sci == nullptr || !IsWindow(sci)) {
+        return;
+    }
     const int defSize = static_cast<int>(
-        npp::sciSend(SCI_STYLEGETSIZE, STYLE_DEFAULT, 0));
+        SendMessage(sci, SCI_STYLEGETSIZE, STYLE_DEFAULT, 0));
     char defFont[128]{};
-    npp::sciSend(SCI_STYLEGETFONT, STYLE_DEFAULT,
-                 reinterpret_cast<LPARAM>(defFont));
+    SendMessage(sci, SCI_STYLEGETFONT, STYLE_DEFAULT,
+                reinterpret_cast<LPARAM>(defFont));
     const COLORREF defFore = static_cast<COLORREF>(
-        npp::sciSend(SCI_STYLEGETFORE, STYLE_DEFAULT, 0));
+        SendMessage(sci, SCI_STYLEGETFORE, STYLE_DEFAULT, 0));
     const COLORREF defBack = static_cast<COLORREF>(
-        npp::sciSend(SCI_STYLEGETBACK, STYLE_DEFAULT, 0));
+        SendMessage(sci, SCI_STYLEGETBACK, STYLE_DEFAULT, 0));
 
     const int slots[] = {kStyleHeading, kStyleMarker,  kStyleEmphasis,
                          kStyleStrong,  kStyleCode,    kStyleQuote,
                          kStyleLink};
     for (const int slot : slots) {
-        npp::sciSend(SCI_STYLESETSIZE, static_cast<WPARAM>(slot), defSize);
-        npp::sciSend(SCI_STYLESETFONT, static_cast<WPARAM>(slot),
-                     reinterpret_cast<LPARAM>(defFont));
-        npp::sciSend(SCI_STYLESETBOLD, static_cast<WPARAM>(slot), FALSE);
-        npp::sciSend(SCI_STYLESETITALIC, static_cast<WPARAM>(slot), FALSE);
-        npp::sciSend(SCI_STYLESETUNDERLINE, static_cast<WPARAM>(slot), FALSE);
-        npp::sciSend(SCI_STYLESETFORE, static_cast<WPARAM>(slot), defFore);
-        npp::sciSend(SCI_STYLESETBACK, static_cast<WPARAM>(slot), defBack);
+        SendMessage(sci, SCI_STYLESETSIZE, static_cast<WPARAM>(slot), defSize);
+        SendMessage(sci, SCI_STYLESETFONT, static_cast<WPARAM>(slot),
+                    reinterpret_cast<LPARAM>(defFont));
+        SendMessage(sci, SCI_STYLESETBOLD, static_cast<WPARAM>(slot), FALSE);
+        SendMessage(sci, SCI_STYLESETITALIC, static_cast<WPARAM>(slot), FALSE);
+        SendMessage(sci, SCI_STYLESETUNDERLINE, static_cast<WPARAM>(slot), FALSE);
+        SendMessage(sci, SCI_STYLESETFORE, static_cast<WPARAM>(slot), defFore);
+        SendMessage(sci, SCI_STYLESETBACK, static_cast<WPARAM>(slot), defBack);
     }
 }
+
+// MDN: restore the control we took over: its original lexer (fresh object by
+// name), the style definitions we grew, and the style bytes. Applied to the
+// STYLED control itself so switching tabs cannot leave the old buffer with
+// inflated line spacing or our null lexer.
+void releaseStyledControl() {
+    const HWND sci = g_styledSci;
+    if (sci != nullptr && IsWindow(sci)) {
+        if (g_savedLexerName[0] != '\0') {
+            const std::wstring wide(mn::utils::utf8ToWide(g_savedLexerName));
+            void* lex = reinterpret_cast<void*>(
+                npp::nppSend(NPPM_CREATELEXER, 0,
+                             reinterpret_cast<LPARAM>(wide.c_str())));
+            if (lex != nullptr) {
+                SendMessage(sci, SCI_SETILEXER, 0, reinterpret_cast<LPARAM>(lex));
+            }
+        }
+        resetOwnedSlotsToDefault(sci);
+        SendMessage(sci, SCI_CLEARDOCUMENTSTYLE, 0, 0);
+    }
+    g_savedLexerName[0] = '\0';
+    g_active = false;
+    g_styledSci = nullptr;
+}
+
+} // namespace
 
 bool isHighlightActive() { return g_active; }
 
@@ -213,38 +239,11 @@ void setHighlightEnabled(bool enabled) {
         return;
     }
     g_enabled = enabled;
-    if (!g_enabled && g_active) {
-        // Restore the buffer's own lexer by recreating it via NPPM_CREATELEXER
-        // (a captured ILexer5* is not retrievable in Scintilla 5). MDN: the
-        // replacement must be a FRESH object — Scintilla 5 owns and Release()es
-        // the lexer SETILEXER receives, and our own null lexer from the enable
-        // step is destroyed by this very call.
-        if (g_savedLexerName[0] != '\0') {
-            std::wstring wide(mn::utils::utf8ToWide(g_savedLexerName));
-            void* lex = reinterpret_cast<void*>(
-                npp::nppSend(NPPM_CREATELEXER, 0,
-                             reinterpret_cast<LPARAM>(wide.c_str())));
-            if (lex != nullptr) {
-                npp::sciSend(SCI_SETILEXER, 0, reinterpret_cast<LPARAM>(lex));
-            }
-            g_savedLexerName[0] = '\0';
+    if (!g_enabled) {
+        if (g_active) {
+            releaseStyledControl();
         }
-        // MDN: user report — after toggling highlighting off the line spacing
-        // stayed larger than the N++ default until a tab switch. Root cause:
-        // the heading style slot (1) kept its enlarged font (kBaseFontSize+3)
-        // and its font name; SCI_CLEARDOCUMENTSTYLE resets style BYTES but not
-        // style DEFINITIONS. Scintilla computes the line height from the tallest
-        // style DEFINITION, so the enlarged heading slot kept inflating every
-        // line even with no bytes styled by it. N++ rebuilds its own style
-        // table only on buffer activation — hence the tab-switch workaround.
-        // Fix: before returning the control, copy STYLE_DEFAULT's attributes
-        // (size, font name, bold/italic/underline off, default fore/back) onto
-        // every slot we own — restores the exact N++ default line metrics.
-        resetOwnedSlotsToDefault();
-        npp::sciSend(SCI_CLEARDOCUMENTSTYLE);
-        g_active = false;
-        g_styledSci = nullptr;
-    } else if (g_enabled && !g_active) {
+    } else if (!g_active) {
         restyleDocument();
     }
 }
@@ -254,15 +253,24 @@ void restyleDocument() {
         return;
     }
     try {
+        const HWND active = npp::activeScintilla();
+        if (active == nullptr) {
+            return;
+        }
         // MDN: N++ may have reassigned the lexer behind our back (buffer
-        // switch, LANGCHANGED). When the active Scintilla changed or our
-        // lexer was replaced, re-adopt the control.
+        // switch, LANGCHANGED). Releasing targets the control we styled, so
+        // the previous buffer gets its style table back.
         if (g_active) {
-            if (npp::activeScintilla() != g_styledSci ||
-                !ourLexerInstalled()) {
+            if (g_styledSci != active) {
+                releaseStyledControl();
+            } else if (!ourLexerInstalled()) {
+                // Host replaced our lexer on the same control: reset only the
+                // style definitions we grew; do not overwrite the host's lexer.
+                resetOwnedSlotsToDefault(active);
+                SendMessage(active, SCI_CLEARDOCUMENTSTYLE, 0, 0);
+                g_savedLexerName[0] = '\0';
                 g_active = false;
                 g_styledSci = nullptr;
-                g_savedLexerName[0] = '\0';
             }
         }
         // MDN: install our plain lexer once per buffer; Scintilla stops
@@ -275,23 +283,27 @@ void restyleDocument() {
             // MDN: remember the current lexer NAME (narrow, per Scintilla)
             // to restore later.
             char cur[64]{};
-            npp::sciSend(SCI_GETLEXERLANGUAGE, 0, reinterpret_cast<LPARAM>(cur));
+            SendMessage(active, SCI_GETLEXERLANGUAGE, 0, reinterpret_cast<LPARAM>(cur));
+            cur[63] = '\0';
             strcpy_s(g_savedLexerName, cur);
-            npp::sciSend(SCI_SETILEXER, 0,
-                         reinterpret_cast<LPARAM>(nullLexer));
-            g_styledSci = npp::activeScintilla();
+            SendMessage(active, SCI_SETILEXER, 0,
+                        reinterpret_cast<LPARAM>(nullLexer));
+            g_styledSci = active;
             g_active = true;
         }
         applyPalette();
 
-        const LRESULT len = npp::sciSend(SCI_GETLENGTH);
+        const LRESULT len = SendMessage(active, SCI_GETLENGTH, 0, 0);
         if (len <= 0) {
             return;
         }
+        // MDN: resize to the exact Scintilla length — strlen() truncated at an
+        // embedded NUL byte and misaligned the style runs after it. The +1 is
+        // the terminating NUL SCI_GETTEXT writes.
         std::string buf(static_cast<size_t>(len) + 1, '\0');
-        npp::sciSend(SCI_GETTEXT, static_cast<WPARAM>(buf.size()),
-                     reinterpret_cast<LPARAM>(buf.data()));
-        buf.resize(strlen(buf.c_str()));
+        SendMessage(active, SCI_GETTEXT, static_cast<WPARAM>(buf.size()),
+                    reinterpret_cast<LPARAM>(buf.data()));
+        buf.resize(static_cast<size_t>(len));
 
         const std::vector<StyleRun> runs = styleMarkdown(buf);
 
@@ -299,19 +311,20 @@ void restyleDocument() {
         // with mask 0 SCI_SETSTYLING is a no-op (ScintillaDoc/ScintillaUsage:
         // SciTE sends SCI_STARTSTYLING(start, 31) before SETSTYLING runs;
         // the mask selects WHICH style bits SETSTYLING may change).
-        npp::sciSend(SCI_STARTSTYLING, 0, 31);
+        SendMessage(active, SCI_STARTSTYLING, 0, 31);
         int pos = 0;
         for (const StyleRun& r : runs) {
             if (r.start > pos) {
-                npp::sciSend(SCI_SETSTYLING, static_cast<WPARAM>(r.start - pos), 0);
+                SendMessage(active, SCI_SETSTYLING,
+                            static_cast<WPARAM>(r.start - pos), 0);
             }
-            npp::sciSend(SCI_SETSTYLING, static_cast<WPARAM>(r.length),
-                         static_cast<LPARAM>(r.style));
+            SendMessage(active, SCI_SETSTYLING, static_cast<WPARAM>(r.length),
+                        static_cast<LPARAM>(r.style));
             pos = r.start + r.length;
         }
         if (pos < static_cast<int>(buf.size())) {
-            npp::sciSend(SCI_SETSTYLING,
-                         static_cast<WPARAM>(buf.size() - pos), 0);
+            SendMessage(active, SCI_SETSTYLING,
+                        static_cast<WPARAM>(buf.size() - pos), 0);
         }
     } catch (...) {
         utils::Log::error("restyleDocument: exception swallowed");

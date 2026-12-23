@@ -6,6 +6,7 @@
 
 #include <mutex>
 #include <unordered_map>
+#include <vector>
 
 namespace mn::settings {
 namespace {
@@ -16,6 +17,7 @@ constexpr wchar_t kSectionPerFile[] = L"PerFile";
 
 constexpr wchar_t kKeyScrollSync[] = L"ScrollSync";
 constexpr wchar_t kKeyPreviewPanelVisible[] = L"PreviewPanelVisible";
+constexpr wchar_t kKeyLogEnabled[] = L"LogEnabled";
 
 std::wstring g_iniPath;
 Settings g_settings;
@@ -33,6 +35,28 @@ std::wstring lowered(std::wstring s) {
     return s;
 }
 
+// MDN: reads the whole [PerFile] section into a growable buffer. The old fixed
+// 8192-wchar buffer silently discarded EVERY override when the section was
+// larger (len == capacity - 2), and save() then rewrote the section without
+// them — permanent settings loss.
+std::vector<wchar_t> readPerFileSection() {
+    for (DWORD capacity = 4096; capacity <= (1u << 20); capacity *= 2) {
+        std::vector<wchar_t> buffer(capacity, L'\0');
+        SetLastError(0);
+        const DWORD len = GetPrivateProfileSectionW(
+            kSectionPerFile, buffer.data(), capacity, g_iniPath.c_str());
+        if (len == 0) {
+            return {}; // empty section (or missing file)
+        }
+        if (len < capacity - 2) {
+            buffer.resize(len + 2);
+            return buffer;
+        }
+        // len == capacity - 2: the section may have been truncated; retry larger.
+    }
+    return {}; // absurdly large section — ignore rather than risk data loss
+}
+
 } // namespace
 
 void load(const std::wstring& configDir) {
@@ -48,17 +72,14 @@ void load(const std::wstring& configDir) {
         GetPrivateProfileIntW(kSectionSettings, kKeyScrollSync, 1, g_iniPath.c_str()) != 0;
     g_settings.previewPanelVisible =
         GetPrivateProfileIntW(kSectionSettings, kKeyPreviewPanelVisible, 1, g_iniPath.c_str()) != 0;
+    // MDN: log defaults to OFF in Release; opt-in via INI.
+    g_settings.logEnabled =
+        GetPrivateProfileIntW(kSectionSettings, kKeyLogEnabled, 0, g_iniPath.c_str()) != 0;
 
     // [PerFile]: "path=0/1" lines. NamesList returns "key1\0key2\0...\0\0".
-    wchar_t names[8192]{};
-    const DWORD len = GetPrivateProfileSectionW(kSectionPerFile, names,
-                                                 static_cast<DWORD>(sizeof(names) / sizeof(wchar_t)),
-                                                 g_iniPath.c_str());
-    if (len == 0 || len >= sizeof(names) / sizeof(wchar_t) - 2) {
-        return; // empty or truncated — keep defaults
-    }
-    const wchar_t* p = names;
-    while (*p != L'\0') {
+    const std::vector<wchar_t> names = readPerFileSection();
+    const wchar_t* p = names.empty() ? nullptr : names.data();
+    while (p != nullptr && *p != L'\0') {
         const std::wstring entry(p);
         const size_t eq = entry.rfind(L'=');
         if (eq != std::wstring::npos && eq + 1 < entry.size()) {
@@ -79,6 +100,9 @@ void save() {
                                g_iniPath.c_str());
     WritePrivateProfileStringW(kSectionSettings, kKeyPreviewPanelVisible,
                                g_settings.previewPanelVisible ? L"1" : L"0",
+                               g_iniPath.c_str());
+    WritePrivateProfileStringW(kSectionSettings, kKeyLogEnabled,
+                               g_settings.logEnabled ? L"1" : L"0",
                                g_iniPath.c_str());
     // Rewrite the whole [PerFile] section.
     WritePrivateProfileStringW(kSectionPerFile, nullptr, nullptr, g_iniPath.c_str());

@@ -5,6 +5,8 @@
 // + selective rule enabling mirrors the original config.
 
 import MarkdownIt from 'markdown-it';
+import { applyTasklist } from './tasklist.js';
+import { applyAnchors } from './anchors.js';
 
 // MDN: markdown-it instances per preset (cached). StackEdit used a single
 // instance; we keep one per preset so per-file presets work in parallel.
@@ -46,6 +48,13 @@ const presetPlugins = {
   default: ['footnote', 'deflist', 'abbr', 'emoji', 'mark', 'sub', 'sup'],
 };
 
+// MDN: markdown-it extensions enabled per preset (anchor ids + task lists).
+const presetExtensions = {
+  commonmark: { anchors: true },
+  gfm: { anchors: true, tasklist: true },
+  default: { anchors: true, tasklist: true },
+};
+
 // MDN: lazy plugin registry (loaded once on first use).
 let pluginRegistry = null;
 async function loadPlugins() {
@@ -83,6 +92,14 @@ export async function createMarkdownIt(presetName) {
     .enable(preset.inline);
 
   md.set({ html: true, langPrefix: 'prism language-', ...preset.options });
+
+  const extensions = presetExtensions[presetName] || {};
+  if (extensions.tasklist) {
+    applyTasklist(md);
+  }
+  if (extensions.anchors) {
+    applyAnchors(md);
+  }
 
   const plugins = presetPlugins[presetName] || [];
   if (plugins.length) {

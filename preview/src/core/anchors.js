@@ -26,17 +26,34 @@ export function createSlugRegistry() {
   };
 }
 
+// MDN: plain text of an inline token (rendered children, not raw markup).
+function inlineText(inline) {
+  if (!inline) return '';
+  if (inline.children && inline.children.length) {
+    let out = '';
+    for (const child of inline.children) {
+      if (typeof child.content === 'string' && child.content.length) {
+        out += child.content;
+      } else if (child.children && child.children.length) {
+        out += inlineText(child);
+      }
+    }
+    return out;
+  }
+  return typeof inline.content === 'string' ? inline.content : '';
+}
+
 // MDN: heading anchor injection — after each heading_open the renderer emits
 // the id attribute. StackEdit wired this into the section pipeline (headings
-// carry data-line and id for scroll sync).
-export function applyAnchors(md, uniqueSlug) {
+// carry data-line and id for scroll sync). The registry lives on the render
+// env object, which markdown-it creates fresh for every md.render() call.
+export function applyAnchors(md) {
   const defaultHeadingOpen = md.renderer.rules.heading_open;
   md.renderer.rules.heading_open = (tokens, idx, options, env, self) => {
     const token = tokens[idx];
-    const headingText = tokens[idx + 1]
-      ? tokens[idx + 1].content
-      : '';
-    const slug = uniqueSlug(headingText);
+    const headingText = tokens[idx + 1] ? inlineText(tokens[idx + 1]) : '';
+    if (!env.mdnUniqueSlug) env.mdnUniqueSlug = createSlugRegistry();
+    const slug = env.mdnUniqueSlug(headingText);
     token.attrSet('id', slug);
     if (defaultHeadingOpen) {
       return defaultHeadingOpen(tokens, idx, options, env, self);

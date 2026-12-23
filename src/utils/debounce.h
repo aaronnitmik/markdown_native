@@ -48,6 +48,9 @@ public:
         }
     }
 
+    // Drop the pending event without firing (large-file pause / shutdown).
+    void cancel() { m_pending = false; }
+
     bool pending() const { return m_pending; }
 
     static int64_t defaultClock() {

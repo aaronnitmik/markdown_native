@@ -19,11 +19,13 @@ export function applyTasklist(md) {
   md.core.ruler.after('inline', 'mdn-tasklist', (state) => {
     const tokens = state.tokens;
     for (let i = 2; i < tokens.length; i += 1) {
-      const listItemClose = tokens[i - 2];
+      const listItemOpen = tokens[i - 2];
       const paragraphOpen = tokens[i - 1];
       const inline = tokens[i];
+      // MDN: markdown-it emits list_item_open, paragraph_open, inline, … —
+      // the previous guard checked for list_item_close and never matched.
       if (
-        listItemClose.type !== 'list_item_close' ||
+        listItemOpen.type !== 'list_item_open' ||
         paragraphOpen.type !== 'paragraph_open' ||
         !isTaskInline(inline)
       ) {

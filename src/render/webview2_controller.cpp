@@ -45,6 +45,7 @@ using PFN_CreateCoreWebView2EnvironmentWithOptions = HRESULT(STDMETHODCALLTYPE*)
 
 PFN_CreateCoreWebView2EnvironmentWithOptions g_createEnvironment = nullptr;
 
+bool g_environmentInitPending = false;
 ComPtr<ICoreWebView2Environment> g_environment;
 ComPtr<ICoreWebView2Controller> g_controller;
 ComPtr<ICoreWebView2> g_webview;
@@ -71,6 +72,7 @@ public:
     ULONG STDMETHODCALLTYPE Release() override { return 1; }
 
     HRESULT STDMETHODCALLTYPE Invoke(HRESULT errorCode, ICoreWebView2Environment* env) override {
+        g_environmentInitPending = false;
         if (FAILED(errorCode) || env == nullptr) {
             utils::Log::error("WebView2 environment creation failed (hr=" +
                               std::to_string(static_cast<long>(errorCode)) + ")");
@@ -172,8 +174,26 @@ public:
 
         // Navigate to the host page. Theme arrives via WebMessage after boot
         // (no query string: file:// URLs with a query may fail to resolve).
+        // MDN: Navigate expects a URI, not a filesystem path — a bare
+        // "C:\...\index.html" was treated as a relative URL and failed to
+        // load the bundle (the preview stayed blank in WebView2). Percent-
+        // encode the leading slash shape and use the file:/// scheme.
         std::wstring page = hostPageDirectory() + L"\\index.html";
-        g_webview->Navigate(page.c_str());
+        std::wstring uri;
+        uri.reserve(page.size() + 16);
+        for (const wchar_t c : page) {
+            if (c == L'\\') uri += L'/';
+            else if (c == L' ') uri += L"%20";
+            else uri += c;
+        }
+        if (uri.rfind(L"file:///", 0) != 0) {
+            if (uri.size() >= 2 && uri[1] == L':') {
+                uri = L"file:///" + uri;
+            } else {
+                uri = L"file://" + uri;
+            }
+        }
+        g_webview->Navigate(uri.c_str());
 
         // MDN: the panel may already be sized — controller creation is async,
         // so apply the current client rect now (WM_SIZE only fires on changes).
@@ -234,7 +254,10 @@ bool initWebview2(HWND /*parent*/, bool darkTheme, std::function<void(const std:
     // MDN: the parent HWND arrives via setPanelHandleForController (stored in
     // g_panelHandle) because controller creation is deferred to the
     // environment-completed callback.
-    if (g_webview != nullptr) return true;
+    // MDN: environment creation is ASYNCHRONOUS; g_webview is still null on
+    // the second call, so guard by the in-flight environment flag too (a
+    // double init created two environments/controllers and leaked one).
+    if (g_webview != nullptr || g_environmentInitPending) return true;
 
     if (g_createEnvironment == nullptr) {
         HMODULE loader = webview2LoaderModule();
@@ -253,8 +276,10 @@ bool initWebview2(HWND /*parent*/, bool darkTheme, std::function<void(const std:
     std::wstring userDataFolder = npp::pluginConfigDir() + L"\\WebView2";
     CreateDirectoryW(npp::pluginConfigDir().c_str(), nullptr);
     CreateDirectoryW(userDataFolder.c_str(), nullptr);
+    g_environmentInitPending = true;
     const HRESULT hr = g_createEnvironment(nullptr, userDataFolder.c_str(), nullptr, &g_environmentHandler);
     if (FAILED(hr)) {
+        g_environmentInitPending = false;
         utils::Log::error("CreateCoreWebView2EnvironmentWithOptions failed");
         return false;
     }
@@ -288,6 +313,8 @@ void destroyWebview2() {
     }
     g_webview.Reset();
     g_environment.Reset();
+    g_environmentInitPending = false;
+    g_panelHandle = nullptr;
     g_messageHandler = nullptr;
 }
 

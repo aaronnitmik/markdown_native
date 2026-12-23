@@ -131,14 +131,25 @@ endif()
 # =============================================================================
 
 # CMake target that builds the preview bundle when Node is available.
-# M0 preview panel loads static HTML; the real bundle arrives with M1.
+# MDN: previously only ran `node --version` (a placeholder), so a clean build
+# never regenerated resources/preview/mdn-preview.js. `npm ci` must have run
+# once in preview/; when node_modules is missing the target
+# warns instead of failing the whole C++ build.
 find_program(MDN_NODE_EXE node)
 if(MDN_NODE_EXE)
     message(STATUS "Node found: ${MDN_NODE_EXE} - preview bundle target enabled")
-    add_custom_target(preview_bundle
-        COMMAND ${MDN_NODE_EXE} --version
-        WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}
-        COMMENT "Placeholder for the M1 preview bundle (preview/ toolchain)")
+    if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/preview/node_modules")
+        # MDN: EXCLUDE_FROM_ALL — esbuild spawns a child process, which some
+        # sandboxed build environments forbid (EPERM); the plugin build must
+        # not fail because of it. Build explicitly:
+        #   cmake --build --preset <preset> --target preview_bundle
+        add_custom_target(preview_bundle EXCLUDE_FROM_ALL
+            COMMAND ${MDN_NODE_EXE} esbuild.config.mjs
+            WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}/preview
+            COMMENT "Building preview bundle (preview/ -> resources/preview/)")
+    else()
+        message(WARNING "preview/node_modules not found - preview bundle target skipped (run npm ci in preview/).")
+    endif()
 else()
     message(WARNING "Node not found - preview bundle will be skipped (static preview HTML only).")
 endif()
@@ -200,4 +211,16 @@ if(MDN_BUILD_TESTS)
 
     include(GoogleTest)
     gtest_discover_tests(mdn_tests)
+
+    # MDN: JS core tests (preview/test) in ctest when Node is available.
+    # Run the two files directly (not `node --test`): the test-runner CLI
+    # spawns child processes, which some sandboxed environments forbid.
+    if(MDN_NODE_EXE)
+        add_test(NAME preview_sections_js
+            COMMAND ${MDN_NODE_EXE} test/sections.test.js
+            WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}/preview)
+        add_test(NAME preview_golden_js
+            COMMAND ${MDN_NODE_EXE} test/golden.test.js
+            WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}/preview)
+    endif()
 endif()

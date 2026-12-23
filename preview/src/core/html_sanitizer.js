@@ -28,12 +28,19 @@ const ALLOWED_ATTRS = new Set([
 
 const URL_ATTRS = new Set(['href', 'src']);
 
-// MDN: javascript: and data: URLs are dropped (StackEdit stripped these in
-// sectionUtils via htmlSanitizer defaults).
+// MDN: dangerous URL schemes are dropped (javascript:, vbscript:, data:).
+// Whitespace and control characters are stripped before the scheme check so
+// "java\nscript:" and " javascript:" cannot slip through.
 function safeUrl(value) {
   if (typeof value !== 'string') return null;
-  const v = value.trim().toLowerCase();
-  if (v.startsWith('javascript:') || v.startsWith('vbscript:')) return null;
+  const normalized = value.replace(/[\u0000-\u0020\u007f]+/g, '').toLowerCase();
+  if (
+    normalized.startsWith('javascript:') ||
+    normalized.startsWith('vbscript:') ||
+    normalized.startsWith('data:')
+  ) {
+    return null;
+  }
   return value;
 }
 

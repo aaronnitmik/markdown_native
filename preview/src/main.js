@@ -5,31 +5,36 @@
 //    WebView2; tests inject a fake bridge)
 
 import { applySectionUpdates, diffSections } from './core/section_pipeline.js';
-import { applyTasklist } from './core/tasklist.js';
-import { createSlugRegistry, applyAnchors } from './core/anchors.js';
-import { getMarkdownIt } from './core/markdown_extension.js';
+import { sliceSectionsByUtf8Offsets } from './core/utf8_offsets.js';
 import { hostMessages, coreMessages, decodeHostMessage } from './api.js';
 import {
   kRenderDebounceMs,
   kMeasureDebounceMs,
+  kScrollThrottleMs,
   kPreviewIgnoreAfterRefreshMs,
 } from './core/constants.js';
 
 // MDN: tiny debounce (no lodash; StackEdit used utils.debounce).
 function debounce(fn, wait) {
   let timer = null;
+  let lastArgs = [];
   const debounced = (...args) => {
+    lastArgs = args;
     clearTimeout(timer);
     timer = setTimeout(() => {
       timer = null;
-      fn(...args);
+      fn(...lastArgs);
     }, wait);
   };
-  debounced.cancel = () => clearTimeout(timer);
-  debounced.flush = () => {
+  debounced.cancel = () => {
     clearTimeout(timer);
-    if (timer) fn();
     timer = null;
+  };
+  debounced.flush = () => {
+    if (timer === null) return;
+    clearTimeout(timer);
+    timer = null;
+    fn(...lastArgs);
   };
   return debounced;
 }
@@ -38,13 +43,23 @@ function debounce(fn, wait) {
 const state = {
   container: null,
   bridge: null, // {postMessage(json)}
-  sectionsState: new Map(), // sectionId → {hash, html}
+  sectionsState: new Map(), // sectionId → {hash, html, el}
   preset: 'default',
   theme: 'light',
   lastRefreshAt: 0,
-  onSectionsChanged: null,
+  lastRenderMs: undefined,
+  lastRttMs: undefined,
   suppressPreviewScrollReports: false, // anti-loop guard for scroll sync
+  lastPreviewScrollReportAt: 0,
 };
+
+function applyTheme(theme) {
+  state.theme = theme === 'dark' ? 'dark' : 'light';
+  const doc = state.container && state.container.ownerDocument;
+  const root = (doc && doc.documentElement) ||
+    (typeof document !== 'undefined' ? document.documentElement : null);
+  if (root) root.dataset.theme = state.theme;
+}
 
 function emitSectionsChanged() {
   const sections = [];
@@ -138,85 +153,138 @@ function applyPreviewScroll(sectionIdx, posInSection) {
 // Reports the current preview scroll position to C++ (preview→editor leg).
 function reportPreviewScroll() {
   if (!state.bridge || state.suppressPreviewScrollReports) return;
+  const now = performance.now();
+  if (now - state.lastPreviewScrollReportAt < kScrollThrottleMs) return;
+  state.lastPreviewScrollReportAt = now;
   const { sectionIdx, posInSection } = scrollTopToSectionCoords(window.scrollY);
   state.bridge.postMessage(
     JSON.stringify(coreMessages.previewScrolled(sectionIdx, posInSection)),
   );
 }
 
-function scheduleRender(text, sections, instant) {
-  const sentAt = performance.now();
+function runRender(item) {
+  const { text, sections, instant, receivedAt } = item;
   const updates = diffSections(sections, state.sectionsState);
-  applySectionUpdates(state.container, updates, state.preset, (m) => {
-    // MDN: WYSIWYG budget metric (keystroke → paint ≤ 100 ms).
-    // Reported back to C++ with sectionsChanged; C++ adds the C++-side
-    // (debounce + JSON + PostWebMessageAsJson) leg and logs the full RTT.
-    state.lastRenderMs = m.renderMs;
-    state.lastRenderSections = m.sections;
-  }).then((newState) => {
+  return applySectionUpdates(
+    state.container,
+    sections,
+    updates,
+    state.preset,
+    state.sectionsState,
+    (m) => {
+      // MDN: WYSIWYG budget metric (keystroke → paint ≤ 100 ms).
+      // Reported back to C++ with sectionsChanged; C++ adds the C++-side
+      // (debounce + JSON + PostWebMessageAsJson) leg and logs the full RTT.
+      state.lastRenderMs = m.renderMs;
+      state.lastRenderSections = m.sections;
+    },
+  ).then((newState) => {
     state.sectionsState = newState;
     state.lastRefreshAt = performance.now();
-    state.lastRttMs = Math.round(performance.now() - sentAt);
+    state.lastRttMs = Math.round(performance.now() - receivedAt);
     if (instant) emitSectionsChanged();
     else debouncedEmitSections();
   });
 }
 
+// MDN: renders are serialized with latest-wins semantics so a slow earlier
+// render cannot overwrite a newer one in the DOM.
+let renderActive = false;
+let queuedRender = null;
+
+function pumpRenders() {
+  if (renderActive) return;
+  renderActive = true;
+  const pump = () => {
+    if (!queuedRender) {
+      renderActive = false;
+      return;
+    }
+    const current = queuedRender;
+    queuedRender = null;
+    runRender(current).then(pump, (err) => {
+      console.error('[mdn-preview] render failed', err);
+      pump();
+    });
+  };
+  pump();
+}
+
+function requestRender(item) {
+  queuedRender = item;
+  pumpRenders();
+}
+
+const pendingContent = { item: null };
+const debouncedRender = debounce(() => {
+  if (!pendingContent.item) return;
+  const item = pendingContent.item;
+  pendingContent.item = null;
+  requestRender(item);
+}, kRenderDebounceMs);
+
 export function boot(container, bridge, options = {}) {
   state.container = container;
   state.bridge = bridge;
   state.preset = options.preset || 'default';
-  state.theme = options.theme || 'light';
+  applyTheme(options.theme || 'light');
 
   if (typeof chrome !== 'undefined' && chrome.webview) {
     // WebView2 host wiring.
     chrome.webview.addEventListener('message', (event) => {
+      const receivedAt = performance.now();
       const msg = decodeHostMessage(event.data);
       if (!msg) return;
       if (msg.type === 'setContent') {
-        // MDN: C++ sends the full text + section offsets; slice each
-        // section's markdown out of the text here (the core pipeline
-        // expects {id, text} per section).
-        const sections = (msg.sections || []).map((s, i) => ({
-          id: s.id !== undefined ? s.id : i,
-          text: msg.text.slice(s.startOffset, s.endOffset),
-        }));
-        scheduleRender(
-          msg.text,
-          sections,
-          msg.instant,
-        );
+        const text = typeof msg.text === 'string' ? msg.text : '';
+        // MDN: C++ sends UTF-8 byte offsets; convert them to JS indices before
+        // slicing (Cyrillic/non-ASCII text used to split at the wrong spot).
+        const sections = sliceSectionsByUtf8Offsets(text, msg.sections || []);
+        if (msg.preset) state.preset = msg.preset;
+        if (msg.theme) applyTheme(msg.theme);
+        const item = { text, sections, instant: !!msg.instant, receivedAt };
+        if (item.instant) {
+          pendingContent.item = null;
+          debouncedRender.cancel();
+          requestRender(item);
+        } else {
+          pendingContent.item = item;
+          debouncedRender();
+        }
       } else if (msg.type === 'editorScrolled') {
         // MDN: scroll-sync editor→preview leg: map
         // {sectionIdx, posInSection} to a preview scrollTop and apply it
         // without animation (throttling happens on the C++ side).
         applyPreviewScroll(msg.sectionIdx, msg.posInSection);
       } else if (msg.type === 'setTheme') {
-        state.theme = msg.theme;
-        container.dataset.theme = msg.theme;
+        applyTheme(msg.theme);
       }
     });
   }
 
   // MDN: preview scroll listener — the preview→editor leg of the scroll
-  // sync. Reports {sectionIdx, posInSection} back to C++ (which scrolls the
-  // editor); throttled by the browser's own scroll event cadence + a small
-  // guard window against feedback loops after programmatic scrolls.
+  // sync. The preview scrolls the window; one listener (the old code attached
+  // window AND body via closest('body')).
   if (typeof container.addEventListener === 'function') {
-    const scrollTarget = container.closest ? (container.closest('body') || container) : container;
     const onScroll = () => {
       if (state.suppressPreviewScrollReports) return;
       reportPreviewScroll();
     };
-    (scrollTarget === container ? container : window).addEventListener('scroll', onScroll, { passive: true });
-    if (scrollTarget !== container && scrollTarget.addEventListener) {
-      scrollTarget.addEventListener('scroll', onScroll, { passive: true });
+    if (typeof window !== 'undefined' && window.addEventListener) {
+      window.addEventListener('scroll', onScroll, { passive: true });
+    } else {
+      container.addEventListener('scroll', onScroll, { passive: true });
     }
   }
 
   // MDN: expose a programmatic API for the host page and tests.
   return {
-    render: (text, sections, instant = false) => scheduleRender(text, sections, instant),
+    render: (text, sections, instant = false) => requestRender({
+      text,
+      sections,
+      instant,
+      receivedAt: performance.now(),
+    }),
     get sectionsState() {
       return state.sectionsState;
     },

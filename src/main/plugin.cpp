@@ -132,17 +132,24 @@ void cmdEnableForCurrentFile() {
             return;
         }
         const int current = settings::perFileOverride(path);
-        const bool wasActive = settings::featureActiveFor(path, npp::isMarkdownBuffer());
+        // MDN: cycle auto → forced-on/off (the opposite of the default) →
+        // forced-off/on → back to auto. The old code only ever flipped 0/1 and
+        // never cleared the override back to "follow the .md default".
+        const bool autoDefault = npp::isMarkdownBuffer();
         int next;
         if (current < 0) {
-            // No override yet: first press flips the automatic default.
-            next = wasActive ? 0 : 1;
+            // No override yet: force the opposite of the automatic default.
+            next = autoDefault ? 0 : 1;
+        } else if ((current == 1) != autoDefault) {
+            // Forced state differs from the default: flip to the default's
+            // explicit override.
+            next = (current == 1) ? 0 : 1;
         } else {
-            // Override present: flip it.
-            next = current == 1 ? 0 : 1;
+            // Forced state equals the default: clear the override.
+            next = -1;
         }
         settings::setPerFileOverride(path, next);
-        const bool nowActive = next == 1;
+        const bool nowActive = settings::featureActiveFor(path, autoDefault);
         utils::Log::info(std::string("feature toggle for ") +
                          utils::wideToUtf8(path) + ": " + (nowActive ? "on" : "off"));
         // Apply to highlighting immediately (setHighlightEnabled restyles
@@ -179,7 +186,7 @@ void cmdToggleScrollSync() {
 void cmdAbout() {
     try {
         MessageBoxW(npp::g_nppData._nppHandle,
-                    L"MarkdownNative 0.6.9\n"
+                    L"MarkdownNative 0.6.10\n"
                     L"WYSIWYG Markdown editor for Notepad++\n"
                     L"Display core: StackEdit port (Apache-2.0)\n"
                     L"https://github.com/benweet/stackedit",
@@ -229,10 +236,16 @@ extern "C" __declspec(dllexport) void beNotified(SCNotification* notify) {
         case NPPN_READY: {
             // Real initialization (DllMain stays minimal).
             const std::wstring cfgDir = mn::npp::pluginConfigDir();
-            mn::utils::Log::init(cfgDir, true);
             mn::settings::load(cfgDir);
+            // MDN: log is off by default in Release; opt-in
+            // via INI LogEnabled=1 (was hardcoded true).
+            mn::utils::Log::init(cfgDir, mn::settings::current().logEnabled);
             // host-restore calls before this are ignored per INI
             mn::main::markReady();
+            // MDN: initial theme — the preview must start in the editor's
+            // dark/light mode (NPPN_DARKMODECHANGED only fires on changes).
+            mn::render::applyDarkMode(
+                mn::npp::nppSend(NPPM_ISDARKMODEENABLED, 0, 0) == TRUE);
             // MDN: lazy panel registration (the panel came back
             // visible on every N++ start even after closing it). Root cause:
             // registering a docked tab in a hidden container makes N++ show
@@ -327,6 +340,14 @@ extern "C" __declspec(dllexport) void beNotified(SCNotification* notify) {
             // for plugins — NPPN_GLOBALMODIFIED covers it.
             // The preview renders every buffer.
             mn::render::contentPipelineOnEditorChanged();
+            if (mn::main::featureActiveForActiveBufferPublic()) {
+                mn::highlight::restyleDocument();
+            }
+            break;
+        case NPPN_FILESAVED:
+            // MDN: documents above kLargeFileLimitBytes render
+            // on demand (Ctrl+S / button); saving is the on-demand trigger.
+            mn::render::contentPipelineRenderOnDemand();
             break;
         case SCN_MODIFIED:
             // MDN: editor content changed (SCN_MODIFIED arrives after
