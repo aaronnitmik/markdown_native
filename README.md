@@ -1,43 +1,68 @@
 # MarkdownNative
 
-WYSIWYG Markdown editor for Notepad++: a port of the [StackEdit](https://github.com/benweet/stackedit)
-display core (markdown-it, section-based rendering, bidirectional scroll sync)
-into a docked WebView2 panel. The source stays in Scintilla; the live preview sits right next to it.
+MarkdownNative adds a live Markdown preview and source highlighting to Notepad++.
+Edit plain text in the usual Notepad++ tab and see the formatted document in a
+dockable panel. Scroll either pane to follow the same section in the other.
 
-- Display core decision: [docs/adr/0001-stackedit-blueprint-webview2-port.md](docs/adr/0001-stackedit-blueprint-webview2-port.md)
+[Download for Windows](https://github.com/aaronnitmik/markdown_native/releases) · [Changelog](docs/CHANGELOG.md)
 
-The preview updates as you type and follows the active document.
+## Installation
 
-## Building
+Use Windows 10 or 11, Notepad++ 8.4 or later and the
+[Microsoft Edge WebView2 Runtime](https://developer.microsoft.com/microsoft-edge/webview2/).
+For source highlighting, use Notepad++ 8.7 or later.
 
-Requirements: Visual Studio 2022 (MSVC v143, C++), CMake ≥ 3.24, Notepad++ ≥ 8.4 for installation.
+1. Check **? → About Notepad++** and download the ZIP matching **Notepad++**:
+   `x64` for 64-bit or `x86` for 32-bit, regardless of your Windows architecture.
+2. Close all Notepad++ windows. Extract the `MarkdownNative` folder from the ZIP
+   into the `plugins` directory next to `notepad++.exe`. Keep the loader and
+   `preview` folder alongside the plugin DLL. The resulting path should be
+   `plugins\MarkdownNative\MarkdownNative.dll`.
+3. Restart Notepad++, open a Markdown file and press **Ctrl+Alt+P** if the
+   preview is hidden.
+
+## Using the plugin
+
+Open **Plugins → MarkdownNative** to access these commands:
+
+| Command | Default shortcut | Effect |
+| --- | --- | --- |
+| Toggle Preview | Ctrl+Alt+P | Show or hide the preview. Notepad++ remembers the choice across restarts. |
+| Enable for Current File | Ctrl+Alt+M | Override automatic source highlighting for this file, independently of the preview. |
+| Synchronize Scrolling | — | Switch between linked and independent scrolling. |
+| About | — | Show the installed plugin version. |
+
+Source highlighting is automatic for `.md`, `.markdown`, `.mdown` and `.mkd`
+files. To preview Markdown in a `.txt` file, just open the panel. Press
+**Ctrl+Alt+M** to highlight the source as well. You can reassign shortcuts in
+**Settings → Shortcut Mapper**.
+
+The preview supports tables, fenced code, footnotes, definition lists and emoji.
+It updates changed sections as you type. **For documents over 2 MiB, save the
+file to refresh the preview.** Editing, undo and file management stay in Notepad++.
+
+## Building from source
+
+Use Visual Studio 2022 with the Desktop development with C++ workload, CMake
+3.25+ (preset schema 6), Node.js 20 and npm. Run from the repository root:
 
 ```powershell
-cmake --preset win-x64-debug
-cmake --build --preset win-x64-debug
-ctest --preset win-x64-debug          # if tests are built (see below)
+npm --prefix preview ci
+cmake --preset win-x64-release
+cmake --build --preset win-x64-release
+ctest --preset win-x64-release
+cmake --build --preset win-x64-release --target package
 ```
 
-Presets: `win-{x64,x86}-{debug,release}`; output — `build/<preset>/MarkdownNative.dll`.
+The `package` target builds the preview bundle and writes an installable ZIP
+to `build/win-x64-release/dist/`. For 32-bit Notepad++, substitute
+`win-x86-release` throughout. Both architectures also have `debug` presets.
 
-Tests (GoogleTest via FetchContent) need network access on first configuration. Offline:
-
-```powershell
-cmake --preset win-x64-debug -DMDN_BUILD_TESTS=OFF
-# or point to a local googletest tree:
-cmake --preset win-x64-debug -DMDN_GTEST_SOURCE_DIR=C:/path/to/googletest
-```
-
-## Local installation into Notepad++
-
-```powershell
-scripts/dev_install.ps1                 # per-user: %APPDATA%\Notepad++\plugins\MarkdownNative\
-scripts/dev_install.ps1 -Npp "C:\Program Files\Notepad++" -Arch x64 -Config Debug
-```
-
-Notepad++ must be closed. The DLL is placed into `plugins/MarkdownNative/MarkdownNative.dll`
-together with `WebView2Loader.dll`.
+CTest runs the C++ and JavaScript tests. CMake fetches GoogleTest on first
+configuration unless you pass `-DMDN_GTEST_SOURCE_DIR=C:/path/to/googletest`.
+To rebuild only the preview, run `npm --prefix preview run build`.
 
 ## License
 
-Apache-2.0 (mandatory due to porting StackEdit code). Ported files retain attribution.
+[Apache-2.0](LICENSE). The preview adapts the rendering approach and code from
+[StackEdit](https://github.com/benweet/stackedit). Ported files retain attribution.
