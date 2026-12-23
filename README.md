@@ -1,43 +1,42 @@
 # MarkdownNative
 
-WYSIWYG Markdown-редактор для Notepad++: порт ядра отображения [StackEdit](https://github.com/benweet/stackedit)
-(markdown-it, посекционный рендер, двунаправленный scroll sync, кликабельные task-list чекбоксы)
-в docked-панель WebView2. Исходник остаётся в Scintilla, живое превью — рядом.
+WYSIWYG Markdown editor for Notepad++: a port of the [StackEdit](https://github.com/benweet/stackedit)
+display core (markdown-it, section-based rendering, bidirectional scroll sync, clickable task-list checkboxes)
+into a docked WebView2 panel. The source stays in Scintilla; the live preview sits right next to it.
 
-- Решение о ядре отображения: [docs/adr/0001-stackedit-blueprint-webview2-port.md](docs/adr/0001-stackedit-blueprint-webview2-port.md)
+- Display core decision: [docs/adr/0001-stackedit-blueprint-webview2-port.md](docs/adr/0001-stackedit-blueprint-webview2-port.md)
 
 
-## Сборка
+## Building
 
-Требуется: Visual Studio 2022 (MSVC v143, C++), CMake ≥ 3.24, Notepad++ ≥ 8.4 для установки.
+Requirements: Visual Studio 2022 (MSVC v143, C++), CMake ≥ 3.24, Notepad++ ≥ 8.4 for installation.
 
 ```powershell
 cmake --preset win-x64-debug
 cmake --build --preset win-x64-debug
-ctest --preset win-x64-debug          # если собраны тесты (см. ниже)
+ctest --preset win-x64-debug          # if tests are built (see below)
 ```
 
-Пресеты: `win-{x64,x86}-{debug,release}`; результат — `build/<preset>/MarkdownNative.dll`.
+Presets: `win-{x64,x86}-{debug,release}`; output — `build/<preset>/MarkdownNative.dll`.
 
-Тесты (GoogleTest через FetchContent) требуют сети при первой конфигурации. Офлайн:
+Tests (GoogleTest via FetchContent) need network access on first configuration. Offline:
 
 ```powershell
 cmake --preset win-x64-debug -DMDN_BUILD_TESTS=OFF
-# или указать локальное дерево googletest:
+# or point to a local googletest tree:
 cmake --preset win-x64-debug -DMDN_GTEST_SOURCE_DIR=C:/path/to/googletest
 ```
 
-## Локальная установка в Notepad++
+## Local installation into Notepad++
 
 ```powershell
 scripts/dev_install.ps1                 # per-user: %APPDATA%\Notepad++\plugins\MarkdownNative\
 scripts/dev_install.ps1 -Npp "C:\Program Files\Notepad++" -Arch x64 -Config Debug
 ```
 
-Notepad++ должен быть закрыт. DLL кладётся в `plugins/MarkdownNative/MarkdownNative.dll`
-вместе с `WebView2Loader.dll`.
+Notepad++ must be closed. The DLL is placed into `plugins/MarkdownNative/MarkdownNative.dll`
+together with `WebView2Loader.dll`.
 
-## Лицензия
+## License
 
-Apache-2.0 (обязательна из-за порта кода StackEdit). Файлы порта сохраняют attribution.
-
+Apache-2.0 (mandatory due to porting StackEdit code). Ported files retain attribution.
