@@ -1,59 +1,50 @@
 # Handoff: MarkdownNative 0.7.0 (audit fixes in progress)
 
-Дата последнего обновления: 2026-12-28 01:20 (Europe/Moscow).
+Дата последнего обновления: 2026-12-28 01:32 (Europe/Moscow).
 Этот файл — краткая точка восстановления состояния для продолжения работы
 после потери контекста. Читай его вместе с AGENTS.md до начала действий.
 
-## ГОРЯЧЕЕ (сделано 2026-12-28 поздним вечером, до коммита)
+## Текущее состояние Git
 
-### Найден и закрыт «молчаливый превью» на task-list документах
+- Ветка: `main`, HEAD `00f37c0` (2026-12-28, запушен в origin).
+- Коммит `00f37c0` включает всё 0.7.0-дерево: tasklist env-фикс,
+  string-транспорт, renderError-репорт, P1.4/P1.6/P1.8/P1.9/P1.10,
+  подсветку/folding, paste/table/export/print, 10236 insertions.
+- Диагностические скрипты в `build/plugins-admin/` — не для коммита
+  (в .gitignore).
+
+## Закрыто: «молчаливый превью» на task-документах (2026-12-28)
 
 Симптом: превью не показывало НИЧЕГО на файлах с task-списками; в логе
-`sectionsChanged` не приходил вообще; ctest зелёный.
+`sectionsChanged` не приходил; ctest зелёный.
 
 - Корень: `preview/src/core/tasklist.js` — core-рула markdown-it читала
   несуществующую переменную `env` (в core-руле доступен только `state`;
   render-env — это `state.env`). Рендер любой секции с task-списком кидал
   `env is not defined`, pipeline молчал. Golden-тесты не ловили (кейсы без
   task-list).
-- Фикс: счётчик ординалов на `state.env` (см. коммент `// MDN: bugfix`);
+- Фикс: счётчик ординалов на `state.env` (коммент `// MDN: bugfix`);
   регрессия — `preview/test/cases/tasklist.md` + golden для 4 пресетов.
-- Live-проверено (Debug в Program Files, лог): `sectionsChanged` приходит,
-  `renderMs=9 rttMs=10` (бюджет ≤100 мс), клик по чекбоксу →
-  `taskToggle{offset:177,checked:true}` → `taskToggle: marker at byte 177
-  -> [x]` → повторный рендер. M4-концевой путь работает end-to-end.
-- Транспорт host→page переведён на `PostWebMessageAsString` (AsJson в этом
-  окружении не доставлялся; decodeHostMessage парсит строки, см. ниже
-  раздел «Загадка AsJson»).
+- Live-проверено (Release 0.6.11.0-сборка в Program Files после коммита):
+  `sectionsChanged` приходит, `renderMs=10 rttMs=10` (бюджет ≤100 мс),
+  клик по чекбоксу → `taskToggle{offset:177}` → `marker at byte 177 ->
+  [x]` → повторный рендер (M4 end-to-end).
+- Транспорт host→page: `PostWebMessageAsString` + JSON.parse
+  (`decodeHostMessage` принимает строки и объекты).
 
-### Загадка AsJson (открытый вопрос)
+## Деплой в основной N++
+
+Выполнен 2026-12-28 01:30 (после подтверждения UAC владельцем):
+Release DLL + свежий preview-бандл в
+`C:\Program Files\Notepad++\plugins\MarkdownNative\`. Живая проверка
+после деплоя: рендер работает, никаких клик-проб (инструментация удалена
+до деплоя).
+
+### Загадка AsJson (открытый вопрос, низкий приоритет)
 
 `PostWebMessageAsJson` не доставлял сообщения странице (page→host
-postMessage работал, host→page — нет). Причина не установлена (не
-runtime-версия загрузчика — 161kb, не JSON-валидность, не тайминг). Обход:
-строковый транспорт + JSON.parse. TODO: при обновлении WebView2 SDK
-перепроверить и вернуть AsJson (или найти причину).
-
-### Деплой в основной N++ — НУЖЕН повторный UAC
-
-Последний успешный деплой: 01:12 (Debug с клик-пробой). Чистая сборка
-(без проб) — deploи в 01:16 и 01:18 отклонены пользователем (UAC-диалог
-отменён: «operation was canceled by the user»). В Program Files сейчас
-DLL от 01:12 с временной инструментацией (клик-проба: кликает первый
-чекбокс через 1.5 с после старта — НЕ оставлять в проде).
-
-Требуется: пересобрать (уже собрано: exit=0, ctest 169/169, npm test
-46/46), задеплоить `build\win-x64-debug\Debug\MarkdownNative.dll` +
-`resources\preview\*` в `C:\Program Files\Notepad++\plugins\MarkdownNative\`
-(Release для финального деплоя), предупредив владельца про UAC.
-
-## Текущее состояние Git
-
-- Ветка: `main`, HEAD `4b6bff8` (2026-12-27), запушен в origin.
-- Рабочее дерево содержит накопленные изменения 0.7.0 (P1.4/P1.6/P1.8/
-  P1.9/P1.10 + подсветка/folding + аудит-фиксы + tasklist env-фикс, см.
-  «Текущая работа»); полный список — `git status --short`. Диагностические
-  скрипты в `build/plugins-admin/` и `AGENTS.md` — не для коммита.
+postMessage работал, host→page — нет). Причина не установлена. Обход —
+строковый транспорт. TODO: при обновлении WebView2 SDK перепроверить.
 
 ## Сделанные изменения в рабочем дереве
 
