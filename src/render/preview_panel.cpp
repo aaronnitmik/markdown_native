@@ -10,24 +10,49 @@
 #include "npp/npp_plugin_api.h"
 #include "settings/settings_store.h"
 #include "render/content_pipeline.h"
+#include "render/export_html.h"
+#include "render/external_launch.h"
+#include "render/link_click.h"
 #include "render/scroll_sync.h"
+#include "render/task_toggle.h"
+#include "render/task_toggle_command.h"
 #include "utils/log.h"
 #include "utils/str.h"
 #include "webview2_controller.h"
 #include "webview2_loader.h"
-
-#include <vector>
 
 namespace mn::render {
 namespace {
 
 constexpr wchar_t kPanelClassName[] = L"MarkdownNativePreviewPanel";
 constexpr wchar_t kPanelTitle[] = L"MarkdownNative Preview";
+// MDN: backlog P1.4 — deferred Print runs from the panel's message pump, not
+// inside the WebView2 WebMessageReceived callback.
+constexpr UINT kRunPrintMsg = WM_APP + 0x51;
 
 HWND g_panel = nullptr;
 bool g_visible = false;
 bool g_dark = false;
 bool g_webviewReady = false;
+// MDN: backlog P1.4 — page booted (NavigationCompleted fired) and the pending
+// setContent was flushed. Export/print requests arriving earlier are deferred
+// until the core has content, otherwise they would export an empty document.
+bool g_pageReady = false;
+std::wstring g_pendingExportPath; // save-dialog path of the in-flight export
+bool g_printPending = false;      // Print clicked before the page was ready
+
+// MDN: asks the preview core to build the export document. The file is written
+// when the matching exportHtml message arrives (onPreviewMessage).
+[[maybe_unused]] void sendExportRequest() {
+    const std::string request = buildRequestExportJson();
+    if (g_pendingExportPath.empty()) {
+        utils::Log::warn("export: request without a target path");
+        return;
+    }
+    utils::Log::info("export: requested -> " +
+                     utils::wideToUtf8(g_pendingExportPath));
+    postJsonToPreview(request);
+}
 
 void paintFallback(HDC hdc, const RECT& rc) {
     // Simple themed fallback surface (also used when WebView2 is unavailable).
@@ -47,9 +72,82 @@ void paintFallback(HDC hdc, const RECT& rc) {
 
 // MDN: JSON messages from the preview core. M2: scroll sync
 // (previewScrolled → editor), sectionsChanged → geometry refresh; taskToggle
-// and linkClick arrive with the edit/command layer (M3/M4).
+// arrives with the edit/command layer (M3/M4); linkClick is handled here
+// (backlog P1.10 — the ONLY place an external URL can leave the process).
 void onPreviewMessage(const std::string& json) {
+    // MDN: a render failure inside the JS core must reach the log at ERROR
+    // level — a silent exception there makes the preview look dead with no
+    // diagnostic trail (found the tasklist env bug exactly this way).
+    if (json.find("\"type\":\"renderError\"") != std::string::npos) {
+        size_t pos = json.find("\"message\":\"");
+        if (pos != std::string::npos) {
+            const size_t start = pos + 12;
+            const size_t end = json.find('"', start);
+            if (end != std::string::npos) {
+                utils::Log::error("preview render error: " +
+                                  json.substr(start, end - start));
+                return;
+            }
+        }
+        utils::Log::error("preview render error (malformed report)");
+        return;
+    }
     utils::Log::info("preview message: " + json.substr(0, 200));
+    // MDN: backlog P1.10 — a link click in the preview. The JS side posts
+    // {"type":"linkClick","v":1,"url":"..."} and prevents the default
+    // navigation; the C++ side re-validates the URL with the strict
+    // http/https allowlist before handing it to ShellExecuteW. Anything else
+    // (javascript:, file:, shell:, ms-*, data:, malformed frame) is ignored
+    // and logged — never launched.
+    if (json.find("\"type\":\"linkClick\"") != std::string::npos) {
+        std::string url;
+        if (!parseLinkClickMessage(json, url)) {
+            utils::Log::warn("linkClick: malformed message ignored");
+            return;
+        }
+        openExternalUrl(url, "linkClick");
+        return;
+    }
+    // MDN: M4 taskToggle — a checkbox click in the preview flips the
+    // "[ ]"/"[x]" marker in the SOURCE. The JS side computed the byte offset
+    // from the same text it rendered; the C++ side re-validates the marker
+    // byte before editing (a stale offset must never corrupt the document)
+    // and applies the one-byte replacement inside one undo action. The
+    // SCN_MODIFIED that follows pushes the updated text back to the preview.
+    if (json.find("\"type\":\"taskToggle\"") != std::string::npos) {
+        std::uint64_t offset = 0;
+        bool checked = false;
+        if (!parseTaskToggleMessage(json, offset, checked)) {
+            utils::Log::warn("taskToggle: malformed message ignored");
+            return;
+        }
+        applyTaskToggle(offset, checked);
+        return;
+    }
+    // MDN: backlog P1.4 — the preview core answered requestExport with the
+    // assembled standalone document. Decode the full payload (the HTML is a
+    // JSON-escaped string) and write it to the path chosen in the save dialog.
+    if (json.find("\"type\":\"exportHtml\"") != std::string::npos) {
+        std::string html;
+        if (!parseExportHtmlMessage(json, html)) {
+            utils::Log::error("export: malformed exportHtml message");
+            g_pendingExportPath.clear();
+            return;
+        }
+        if (g_pendingExportPath.empty()) {
+            utils::Log::warn("export: exportHtml arrived with no pending export");
+            return;
+        }
+        const std::wstring path = g_pendingExportPath;
+        g_pendingExportPath.clear();
+        if (writeExportFile(path, html)) {
+            utils::Log::info("export: wrote " + std::to_string(html.size()) +
+                             " bytes to " + utils::wideToUtf8(path));
+        } else {
+            utils::Log::error("export: failed to write " + utils::wideToUtf8(path));
+        }
+        return;
+    }
     // MDN: WYSIWYG budget (DoD §15.3) — pull renderMs/rttMs out of the
     // sectionsChanged stats without a full JSON parser: the fields ride
     // at the tail of the message (previewStats object).
@@ -64,45 +162,32 @@ void onPreviewMessage(const std::string& json) {
                              " rttMs=" + std::to_string(rttMs));
         }
     }
-    // MDN: scroll-sync — sectionsChanged carries the preview section geometry
-    // (id + height pairs) the editor→preview mapping needs.
+    // MDN: scroll-sync — sectionsChanged carries the preview section list. The
+    // mapping is index-based (preview section i ↔ editor section i), so only
+    // the COUNT is needed here; section heights are read live from the DOM by
+    // the JS side (they change on resize/image load without a new message).
     const size_t sectionsPos = json.find("\"sections\"");
     if (sectionsPos != std::string::npos) {
-        std::vector<int> ids;
-        std::vector<int> heights;
+        size_t count = 0;
         size_t pos = json.find("{\"id\"", sectionsPos);
         while (pos != std::string::npos) {
-            const size_t idPos = json.find("\"id\":", pos);
-            const size_t hPos = json.find("\"height\":", pos);
-            const size_t next = json.find("{\"id\"", pos + 1);
-            const bool heightBeforeNext =
-                hPos != std::string::npos &&
-                (next == std::string::npos || hPos < next);
-            if (idPos == std::string::npos) {
-                break;
-            }
-            // MDN: an empty section has no "height" key (only "id"), so a
-            // missing height must not break parsing of the remaining records
-            // (height 0 is correct for an empty section).
-            auto parseNum = [&](size_t keyEnd) -> int {
-                const char* p = json.c_str() + keyEnd;
-                if (*p == '"') {
-                    ++p;
-                }
-                return atoi(p);
-            };
-            if (hPos != std::string::npos && heightBeforeNext) {
-                heights.push_back(parseNum(hPos + 9));
-            } else {
-                heights.push_back(0);
-            }
-            ids.push_back(parseNum(idPos + 5));
-            pos = next;
+            ++count;
+            pos = json.find("{\"id\"", pos + 1);
         }
-        // MDN: always hand the layout over, including an EMPTY section list:
-        // an emptied document used to keep the previous geometry, so scroll
-        // sync mapped stale sections.
-        scrollSyncOnSectionsChanged(ids.data(), heights.data(), ids.size());
+        // MDN: always hand the count over, including ZERO: an emptied document
+        // or a buffer switch must reset the layout, not keep the previous one.
+        scrollSyncOnSectionsChanged(count);
+        // MDN: backlog P1.4 — a deferred Print waits for the first render of the
+        // freshly pushed document (sectionsChanged marks it done) so paper gets
+        // the current buffer text, not an empty preview or a stale render.
+        if (g_printPending) {
+            g_printPending = false;
+            if (g_panel != nullptr) {
+                PostMessageW(g_panel, kRunPrintMsg, 0, 0);
+            } else {
+                showPrintUI();
+            }
+        }
     }
     // MDN: scroll-sync — preview scrolled: {sectionIdx, posInSection}.
     const size_t previewScrolledPos = json.find("\"previewScrolled\"");
@@ -127,7 +212,10 @@ void tryInitWebview2() {
     setPanelHandleForController(g_panel, pluginDllDirectory() + L"\\preview", g_dark);
     // MDN: content held before the page boots flushes through this callback
     // (NavigationCompleted → contentPipelineOnPageReady).
-    setWebview2PageReadyCallback(contentPipelineOnPageReady);
+    setWebview2PageReadyCallback([] {
+        contentPipelineOnPageReady();
+        previewPanelOnPageReady();
+    });
     g_webviewReady = initWebview2(g_panel, g_dark, onPreviewMessage);
     if (g_webviewReady) {
         RECT rc{};
@@ -169,9 +257,19 @@ LRESULT CALLBACK panelWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam)
             resizeWebview2(LOWORD(lParam), HIWORD(lParam));
         }
         return 0;
+    case kRunPrintMsg:
+        // MDN: deferred Print — ShowPrintUI opens the system dialog; do it from
+        // the panel's pump so the WebMessageReceived callback returns first.
+        if (!showPrintUI()) {
+            utils::Log::warn("print: deferred ShowPrintUI failed");
+        }
+        return 0;
     case WM_DESTROY:
         destroyWebview2();
         g_webviewReady = false;
+        g_pageReady = false;
+        g_pendingExportPath.clear();
+        g_printPending = false;
         g_panel = nullptr;
         return 0;
     default:
@@ -293,6 +391,71 @@ void destroyPanel() {
         g_panel = nullptr;
     }
     g_visible = false;
+}
+
+// MDN: backlog P1.4 — standalone HTML export. The render lives in WebView2,
+// so the panel must be created first (createPanel is called by the command
+// when the panel was never registered). The request is held until the host
+// page boots, then answered with exportHtml.
+bool requestHtmlExport(const std::wstring& savePath) {
+    if (savePath.empty()) {
+        return false;
+    }
+#ifdef MDN_HAS_WEBVIEW2
+    if (!g_webviewReady) {
+        utils::Log::warn("export: preview is not ready");
+        return false;
+    }
+    g_pendingExportPath = savePath;
+    if (g_pageReady && isWebview2Ready()) {
+        sendExportRequest();
+    } else {
+        utils::Log::info("export: deferred until the preview page is ready");
+    }
+    return true;
+#else
+    (void)g_webviewReady;
+    utils::Log::warn("export: WebView2 unavailable");
+    return false;
+#endif
+}
+
+// MDN: backlog P1.4 — system print dialog for the current render
+// (ICoreWebView2_16::ShowPrintUI / SYSTEM). The command pushes the current
+// buffer text right before calling this, so the dialog opens from the next
+// sectionsChanged — that guarantees the newest render, not a stale page.
+bool printPreview() {
+#ifdef MDN_HAS_WEBVIEW2
+    if (!g_webviewReady) {
+        utils::Log::warn("print: preview is not ready");
+        return false;
+    }
+    g_printPending = true;
+    utils::Log::info("print: waiting for the current render");
+    return true;
+#else
+    (void)g_webviewReady;
+    utils::Log::warn("print: WebView2 unavailable");
+    return false;
+#endif
+}
+
+// MDN: called right after contentPipelineOnPageReady (host page booted and the
+// pending setContent flushed): release an export request that arrived earlier.
+void previewPanelOnPageReady() {
+    g_pageReady = true;
+    // MDN: audit fix (theme) — dark mode may be enabled BEFORE the host page
+    // boots; applyDarkMode skipped the setTheme message in that window, so
+    // the preview stayed light while N++ was dark. The page booted with the
+    // controller's initial theme flag (passed to initWebview2), but a theme
+    // change delivered in between was lost — resend it now that the core is
+    // listening.
+    if (g_dark) {
+        postJsonToPreview("{\"type\":\"setTheme\",\"v\":1,\"theme\":\"dark\"}");
+    }
+    if (!g_pendingExportPath.empty() && isWebview2Ready()) {
+        sendExportRequest();
+    }
 }
 
 } // namespace mn::render

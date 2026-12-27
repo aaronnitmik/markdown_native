@@ -108,6 +108,20 @@ void pushTextToPreview(bool forceInstant, bool forceLargeRender) {
     const UINT_PTR bufferId = currentBufferId();
     const bool bufferChanged =
         bufferId != g_lastPushedBufferId || g_lastPushedBufferId == 0;
+    // MDN: scroll-sync layout is per buffer — a new buffer's sections have not
+    // arrived yet. Invalidate the old section ranges before anything can be
+    // scrolled (also covers the large-document notice below, which never
+    // produces a matching sectionsChanged).
+    if (bufferChanged) {
+        scrollSyncOnBufferPushed(static_cast<std::uintptr_t>(bufferId));
+        // MDN: audit fix (stale notice) — the "paused" notice is per
+        // DOCUMENT, not global. Switching from a large buffer A to a small
+        // buffer B used to keep the flag set, so a SECOND large document
+        // never showed the notice (and, worse, the flag from A suppressed
+        // it after returning to A via a different buffer id path).
+        g_largeNoticeSent = false;
+    }
+    g_lastPushedBufferId = bufferId;
     std::string text = readDocumentText();
     // MDN: above kLargeFileLimitBytes the preview renders on
     // demand only (Ctrl+S / button), never on every keystroke.
@@ -139,7 +153,6 @@ void pushTextToPreview(bool forceInstant, bool forceLargeRender) {
     // MDN: instant is the FIRST render of THIS buffer (first push after page
     // boot, or the user switched to another buffer), NOT every edit.
     const bool instant = forceInstant || !g_pageReady || bufferChanged;
-    g_lastPushedBufferId = bufferId;
     std::string json = "{\"type\":\"setContent\",\"v\":1,\"instant\":";
     json += instant ? "true" : "false";
     json += ",\"text\":\"";
@@ -252,7 +265,10 @@ void contentPipelineRenderOnDemand() {
         return;
     }
     // MDN: Ctrl+S on a large (>2 MB) document — the on-demand render path
-    // ignores the size guard for this one push.
+    // ignores the size guard for this one push. Callers gate WHICH buffers
+    // reach this path (see plugin.cpp NPPN_FILESAVED — the audit fix moved
+    // the markdown/size gate to the call site so export/print keep their
+    // unconditional force-render).
     g_debounce.cancel();
     pushTextToPreview(true, true);
 }
@@ -261,6 +277,7 @@ void contentPipelineOnPageReady() {
     // MDN: NavigationCompleted — the JS core booted. Flush held content
     // (works both for content that arrived before the controller and for
     // content held while the page was loading).
+    utils::Log::info("page ready: flushing pending content");
     g_pageReady = true;
     if (!g_pendingJson.empty() && isWebview2Ready()) {
         postJsonToPreview(g_pendingJson);

@@ -17,11 +17,14 @@
 
 #include <functional>
 #include <string>
+#include <string_view>
 
 #include "WebView2.h"
 #include "npp/npp_plugin_api.h"
+#include "render/external_launch.h"
 #include "utils/log.h"
 #include "utils/str.h"
+#include "utils/url_safety.h"
 #include "webview2_loader.h"
 
 namespace mn::render {
@@ -50,8 +53,93 @@ ComPtr<ICoreWebView2Environment> g_environment;
 ComPtr<ICoreWebView2Controller> g_controller;
 ComPtr<ICoreWebView2> g_webview;
 
+// MDN: audit fix — lifecycle generation token. Environment and controller
+// creation are ASYNCHRONOUS: a completion callback can arrive after the panel
+// was torn down (NPPN_SHUTDOWN → destroyWebview2) and would otherwise write
+// stale state into the globals (or navigate a dead HWND). Every async issue
+// captures the current generation; destroyWebview2() bumps it; a completed
+// handler from a stale generation only logs and returns. All WebView2
+// callbacks arrive on the UI thread that created the environment, so a plain
+// counter has no data race.
+unsigned g_lifecycleGeneration = 0;
+unsigned g_environmentIssuedGeneration = 0;
+unsigned g_controllerIssuedGeneration = 0;
+
 // JS→C++ message handler (set by preview_panel.cpp).
 std::function<void(const std::string&)> g_messageHandler;
+
+// MDN: backlog P1.10 — the ONLY URIs the preview WebView2 may load: the host
+// page itself (navigation lock) and files inside the preview directory
+// (resource lock). Both are computed from setPanelHandleForController's host
+// dir before the first Navigate.
+std::wstring g_internalPageUri;
+std::wstring g_internalDirUri;
+
+// MDN: audit fix #2 (early ready) — navigationId of the host page Navigate()
+// call, recorded by the NavigationStarting handler; NavigationCompleted for
+// any other navigation (the initial about:blank) must not boot the pipeline.
+UINT64 g_hostPageNavId = 0;
+
+// MDN: converts a filesystem path to a file:/// URI, percent-encoding
+// characters that are not URI-safe (spaces AND the reserved/delimiter set
+// `# % ? ` ` [ ] { } ^` — audit fix: a folder named `C#` or a file with `?`
+// or `%` used to truncate/mangle the URI: `#` cut a fragment, `?` opened
+// a query, `%%` sequences were decoded by the WebView and broke the path).
+// Non-ASCII rides through as UTF-16 — WebView2 accepts it in URIs.
+std::wstring toFileUri(const std::wstring& path) {
+    std::wstring uri;
+    uri.reserve(path.size() + 16);
+    for (const wchar_t c : path) {
+        if (c == L'\\') {
+            uri += L'/';
+        } else if (c == L' ' || c == L'#' || c == L'%' || c == L'?' ||
+                   c == L'`' || c == L'[' || c == L']' || c == L'{' ||
+                   c == L'}' || c == L'^') {
+            wchar_t hex[8]{};
+            swprintf_s(hex, L"%%%02X", static_cast<unsigned>(c) & 0xFF);
+            uri += hex;
+        } else {
+            uri += c;
+        }
+    }
+    if (uri.rfind(L"file:///", 0) != 0) {
+        if (uri.size() >= 2 && uri[1] == L':') {
+            uri = L"file:///" + uri;
+        } else {
+            uri = L"file://" + uri;
+        }
+    }
+    return uri;
+}
+
+// Safe logging for an untrusted URI: no control characters, bounded length.
+std::string clipUriForLog(std::string_view uri) {
+    constexpr size_t kMaxLoggedChars = 160;
+    const size_t n = uri.size() < kMaxLoggedChars ? uri.size() : kMaxLoggedChars;
+    std::string out;
+    out.reserve(n + 4);
+    for (size_t i = 0; i < n; ++i) {
+        const unsigned char c = static_cast<unsigned char>(uri[i]);
+        out.push_back(c < 0x20 || c == 0x7f ? '?' : static_cast<char>(c));
+    }
+    if (uri.size() > kMaxLoggedChars) {
+        out += "...";
+    }
+    return out;
+}
+
+std::string internalPageUriNarrow() { return utils::wideToUtf8(g_internalPageUri); }
+std::string internalDirUriNarrow() { return utils::wideToUtf8(g_internalDirUri); }
+
+// Reads a COM-allocated wide string, converts to UTF-8 and frees it.
+std::string takeComString(LPWSTR value) {
+    if (value == nullptr) {
+        return {};
+    }
+    std::string out = utils::wideToUtf8(value);
+    CoTaskMemFree(value);
+    return out;
+}
 
 // MDN: minimal COM handler classes. AddRef/Release are no-ops (static
 // lifetime, single-threaded UI usage) — same pattern as the WebView2 samples.
@@ -73,6 +161,12 @@ public:
 
     HRESULT STDMETHODCALLTYPE Invoke(HRESULT errorCode, ICoreWebView2Environment* env) override {
         g_environmentInitPending = false;
+        if (g_lifecycleGeneration != g_environmentIssuedGeneration) {
+            // MDN: audit fix — the panel was destroyed while the environment
+            // was being created; do not resurrect any global state.
+            utils::Log::info("WebView2 environment completed for a stale generation - ignored");
+            return S_OK;
+        }
         if (FAILED(errorCode) || env == nullptr) {
             utils::Log::error("WebView2 environment creation failed (hr=" +
                               std::to_string(static_cast<long>(errorCode)) + ")");
@@ -102,6 +196,16 @@ public:
     ULONG STDMETHODCALLTYPE Release() override { return 1; }
 
     HRESULT STDMETHODCALLTYPE Invoke(HRESULT errorCode, ICoreWebView2Controller* controller) override {
+        if (g_lifecycleGeneration != g_controllerIssuedGeneration) {
+            // MDN: audit fix — stale controller (panel destroyed while the
+            // controller was being created). Close the orphan so it releases
+            // its browser process and touch nothing else.
+            utils::Log::info("WebView2 controller completed for a stale generation - ignored");
+            if (controller != nullptr) {
+                controller->Close();
+            }
+            return S_OK;
+        }
         if (FAILED(errorCode) || controller == nullptr) {
             utils::Log::error("WebView2 controller creation failed (hr=" +
                               std::to_string(static_cast<long>(errorCode)) + ")");
@@ -146,54 +250,267 @@ public:
                 .Get(),
             &token);
 
-        // Block external windows: no popups from preview.
+        // MDN: backlog P1.10 — compute the internal URIs before wiring the
+        // navigation lock: the host page (the only navigable document) and the
+        // preview directory (the only loadable resources).
+        g_internalDirUri = toFileUri(hostPageDirectory());
+        g_internalPageUri = toFileUri(hostPageDirectory() + L"\\index.html");
+
+        // MDN: backlog P1.10 — harden WebView2 settings. The preview never
+        // needs DevTools, context menus (which offer "Open link in new window"
+        // / "View source"), script dialogs or host objects. WebView2's own
+        // status bar is redundant with the DOM status bar and can show hover
+        // URLs; it stays enabled for now only to avoid changing the layout
+        // contract — the navigation/resource locks are what enforce safety.
+        Microsoft::WRL::ComPtr<ICoreWebView2Settings> settings;
+        if (SUCCEEDED(g_webview->get_Settings(&settings)) && settings != nullptr) {
+            settings->put_AreDevToolsEnabled(FALSE);
+            settings->put_AreDefaultContextMenusEnabled(FALSE);
+            settings->put_AreDefaultScriptDialogsEnabled(FALSE);
+            settings->put_AreHostObjectsAllowed(FALSE);
+
+            // MDN: backlog P1.11 — the preview has no search of its own: native
+            // Notepad++ Find/Replace (Ctrl+F) is the only find mechanism
+            // (AGENTS.md §3). Browser accelerator keys are off so WebView2
+            // never opens its own find bar (Ctrl+F) or zoom/print shortcuts —
+            // those keys fall through to Notepad++'s accelerator table.
+            // ICoreWebView2Settings3 (runtime 1.0.774+) is optional: an older
+            // runtime simply keeps the default and Ctrl+F still reaches
+            // Notepad++ because the N++ accelerator table handles it first.
+            Microsoft::WRL::ComPtr<ICoreWebView2Settings3> settings3;
+            if (SUCCEEDED(settings.As(&settings3)) && settings3 != nullptr) {
+                const HRESULT acceleratorHr = settings3->put_AreBrowserAcceleratorKeysEnabled(FALSE);
+                if (FAILED(acceleratorHr)) {
+                    utils::Log::warn("WebView2 settings: put_AreBrowserAcceleratorKeysEnabled failed (hr=" +
+                                     std::to_string(static_cast<long>(acceleratorHr)) + ")");
+                }
+            } else {
+                utils::Log::warn("WebView2 settings: ICoreWebView2Settings3 unavailable "
+                                 "(runtime too old); browser accelerator keys stay at default");
+            }
+        }
+
+        // MDN: backlog P1.10 — navigation lock. The preview may only show the
+        // internal host page. Every other navigation (clicked link, redirect,
+        // script-initiated, iframe, meta refresh, window.location) is
+        // cancelled. An http/https external URL is opened in the system
+        // browser ONLY when the navigation was user-initiated (a click or
+        // Enter on a link) and passed the strict allowlist; programmatic /
+        // automatic navigations never launch anything ("a markdown file could
+        // open web pages by itself").
+        EventRegistrationToken navigationToken{};
+        g_webview->add_NavigationStarting(
+            Microsoft::WRL::Callback<ICoreWebView2NavigationStartingEventHandler>(
+                [](ICoreWebView2*, ICoreWebView2NavigationStartingEventArgs* args) -> HRESULT {
+                    LPWSTR rawUri = nullptr;
+                    if (FAILED(args->get_Uri(&rawUri)) || rawUri == nullptr) {
+                        args->put_Cancel(TRUE);
+                        utils::Log::warn("navigation: blocked (no URI)");
+                        return S_OK;
+                    }
+                    const std::string uri = takeComString(rawUri);
+                    if (utils::isInternalPreviewUri(uri, internalPageUriNarrow())) {
+                        // MDN: audit fix #2 (early ready) — record the host
+                        // page's navigationId so NavigationCompleted can tell
+                        // this boot apart from the initial about:blank.
+                        UINT64 navId = 0;
+                        if (SUCCEEDED(args->get_NavigationId(&navId))) {
+                            g_hostPageNavId = navId;
+                        }
+                        return S_OK; // the internal host page: the only allowed document
+                    }
+                    args->put_Cancel(TRUE);
+                    BOOL userInitiated = FALSE;
+                    args->get_IsUserInitiated(&userInitiated);
+                    if (userInitiated && utils::isSafeExternalUrl(uri)) {
+                        openExternalUrl(uri, "navigation");
+                    } else {
+                        utils::Log::warn("navigation: blocked non-internal URI: " +
+                                         clipUriForLog(uri));
+                    }
+                    return S_OK;
+                })
+                .Get(),
+            &navigationToken);
+
+        // MDN: backlog P1.10 — subframes get the same lock: nothing inside the
+        // preview may navigate to an external document (an injected/raw
+        // <iframe src="https://..."> would otherwise load it silently).
+        EventRegistrationToken frameNavigationToken{};
+        g_webview->add_FrameNavigationStarting(
+            Microsoft::WRL::Callback<ICoreWebView2NavigationStartingEventHandler>(
+                [](ICoreWebView2*, ICoreWebView2NavigationStartingEventArgs* args) -> HRESULT {
+                    LPWSTR rawUri = nullptr;
+                    if (FAILED(args->get_Uri(&rawUri)) || rawUri == nullptr) {
+                        args->put_Cancel(TRUE);
+                        return S_OK;
+                    }
+                    const std::string uri = takeComString(rawUri);
+                    if (!utils::isInternalPreviewResource(uri, internalDirUriNarrow())) {
+                        args->put_Cancel(TRUE);
+                        utils::Log::warn("frame navigation: blocked non-preview URI: " +
+                                         clipUriForLog(uri));
+                    }
+                    return S_OK;
+                })
+                .Get(),
+            &frameNavigationToken);
+
+        // MDN: backlog P1.10 — popups: always cancel the new window. An
+        // http/https URL is handed to the system browser only on a
+        // user-initiated click (target=_blank); scripted window.open() is
+        // cancelled without launching anything.
         EventRegistrationToken navToken{};
         g_webview->add_NewWindowRequested(
             Microsoft::WRL::Callback<ICoreWebView2NewWindowRequestedEventHandler>(
                 [](ICoreWebView2*, ICoreWebView2NewWindowRequestedEventArgs* args) -> HRESULT {
-                    BOOL handled = FALSE;
-                    args->get_Handled(&handled);
-                    if (!handled) args->put_Handled(TRUE);
+                    args->put_Handled(TRUE);
+                    LPWSTR rawUri = nullptr;
+                    if (FAILED(args->get_Uri(&rawUri)) || rawUri == nullptr) {
+                        return S_OK;
+                    }
+                    const std::string uri = takeComString(rawUri);
+                    BOOL userInitiated = FALSE;
+                    args->get_IsUserInitiated(&userInitiated);
+                    if (userInitiated && utils::isSafeExternalUrl(uri)) {
+                        openExternalUrl(uri, "new-window");
+                    } else {
+                        utils::Log::warn("new-window: blocked URI: " + clipUriForLog(uri));
+                    }
                     return S_OK;
                 })
                 .Get(),
             &navToken);
 
-        // MDN: track page readiness — messages posted before the page boots
-        // are lost (no JS listener yet). The C++ side flushes its pending
-        // content when onWebview2PageReady fires.
-        EventRegistrationToken navCompletedToken{};
-        g_webview->add_NavigationCompleted(
-            Microsoft::WRL::Callback<ICoreWebView2NavigationCompletedEventHandler>(
-                [](ICoreWebView2*, ICoreWebView2NavigationCompletedEventArgs*) -> HRESULT {
-                    webview2PageReady();
+        // MDN: backlog P1.10 — auto-load lock. Every resource request is
+        // filtered: only files inside the preview directory (host page, the
+        // bundle, local images) load; http(s)/data:/file-outside/etc. get a
+        // synthetic 403. This is what stops raw <img src="https://..."> or
+        // CSS url(...) in the document from touching the network without a
+        // click ("WebView2 without external network requests", §10).
+        g_webview->AddWebResourceRequestedFilter(L"*", COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL);
+        EventRegistrationToken resourceToken{};
+        g_webview->add_WebResourceRequested(
+            Microsoft::WRL::Callback<ICoreWebView2WebResourceRequestedEventHandler>(
+                [](ICoreWebView2*, ICoreWebView2WebResourceRequestedEventArgs* args) -> HRESULT {
+                    Microsoft::WRL::ComPtr<ICoreWebView2WebResourceRequest> request;
+                    if (FAILED(args->get_Request(&request)) || request == nullptr) {
+                        return S_OK;
+                    }
+                    LPWSTR rawUri = nullptr;
+                    if (FAILED(request->get_Uri(&rawUri)) || rawUri == nullptr) {
+                        return S_OK;
+                    }
+                    const std::string uri = takeComString(rawUri);
+                    if (utils::isInternalPreviewResource(uri, internalDirUriNarrow())) {
+                        return S_OK; // internal file: let WebView2 load it
+                    }
+                    utils::Log::warn("resource request: blocked non-preview URI: " +
+                                     clipUriForLog(uri));
+                    if (g_environment != nullptr) {
+                        Microsoft::WRL::ComPtr<ICoreWebView2WebResourceResponse> response;
+                        if (SUCCEEDED(g_environment->CreateWebResourceResponse(
+                                nullptr, 403, L"Blocked", L"Content-Type: text/plain", &response)) &&
+                            response != nullptr) {
+                            args->put_Response(response.Get());
+                        }
+                    }
                     return S_OK;
                 })
                 .Get(),
+            &resourceToken);
+
+        // MDN: backlog P1.10 — cap the browser's own external-scheme launches
+        // (ms-*, shell:, mailto:, custom protocols) on runtimes that expose
+        // ICoreWebView2_18 (SDK 1.0.2210+). NavigationStarting already cancels
+        // them; this is defence in depth for non-navigation launches.
+        Microsoft::WRL::ComPtr<ICoreWebView2_18> webview18;
+        EventRegistrationToken externalSchemeToken{};
+        if (SUCCEEDED(g_webview.As(&webview18)) && webview18 != nullptr) {
+            webview18->add_LaunchingExternalUriScheme(
+                Microsoft::WRL::Callback<ICoreWebView2LaunchingExternalUriSchemeEventHandler>(
+                    [](ICoreWebView2*, ICoreWebView2LaunchingExternalUriSchemeEventArgs* args)
+                        -> HRESULT {
+                        args->put_Cancel(TRUE);
+                        LPWSTR rawUri = nullptr;
+                        if (SUCCEEDED(args->get_Uri(&rawUri)) && rawUri != nullptr) {
+                            utils::Log::warn("external scheme launch: blocked URI: " +
+                                             clipUriForLog(takeComString(rawUri)));
+                        }
+                        return S_OK;
+                    })
+                    .Get(),
+                &externalSchemeToken);
+        }
+
+        // MDN: backlog P1.10 — deny every browser permission request
+        // (microphone, camera, geolocation, notifications, clipboard read,
+        // MIDI, ...): the preview is a read-only rendering surface and must
+        // never prompt the user or expose host capabilities.
+        EventRegistrationToken permissionToken{};
+        g_webview->add_PermissionRequested(
+            Microsoft::WRL::Callback<ICoreWebView2PermissionRequestedEventHandler>(
+                [](ICoreWebView2*, ICoreWebView2PermissionRequestedEventArgs* args) -> HRESULT {
+                    args->put_State(COREWEBVIEW2_PERMISSION_STATE_DENY);
+                    return S_OK;
+                })
+                .Get(),
+            &permissionToken);
+
+        // MDN: track page readiness — messages posted before the page boots
+        // are lost (no JS listener yet). The C++ side flushes its pending
+        // content when onWebview2PageReady fires.
+        // MDN: audit fix — only a SUCCESSFUL navigation marks the page ready.
+        // A failed load (bundle missing, disk error) must NOT fire the ready
+        // callback: the pending content would be flushed into a page with no
+        // JS listener and silently lost.
+        // MDN: audit fix #2 (early ready) — WebView2 starts on about:blank
+        // and fires NavigationCompleted for it BEFORE our Navigate(uri)
+        // loads the host page. Treating that first completion as "page
+        // ready" flushed setContent into about:blank (no JS listener) and
+        // the preview stayed permanently blank — the content was never
+        // re-sent after the real host page booted (observed live: "page
+        // ready: flushing pending content" 24 ms after controller creation,
+        // then no sectionsChanged ever). Guard: NavigationStarting records
+        // the navigationId of the internal host page; NavigationCompleted
+        // only boots the pipeline for THAT navigation (NavigationCompleted
+        // exposes no URI — the id is the join key).
+        EventRegistrationToken navCompletedToken{};
+        g_webview->add_NavigationCompleted(
+            Microsoft::WRL::Callback<ICoreWebView2NavigationCompletedEventHandler>(
+                [](ICoreWebView2*, ICoreWebView2NavigationCompletedEventArgs* args) -> HRESULT {
+                    BOOL isSuccess = FALSE;
+                    if (SUCCEEDED(args->get_IsSuccess(&isSuccess)) && !isSuccess) {
+                        utils::Log::error("preview host page navigation failed");
+                        return S_OK;
+                    }
+                    UINT64 navId = 0;
+                    // MDN: audit fix #2 (continued) — require a RECORDED,
+                    // MATCHING navigationId. The initial about:blank
+                    // completes with an id that never passed NavigationStarting
+                    // (observed 0; Navigate() is async so g_hostPageNavId is
+                    // often still 0 at that moment — 0 == 0 would let the
+                    // about:blank completion boot the pipeline early and
+                    // lose the flush). Nonzero AND equal is the host page.
+                    if (FAILED(args->get_NavigationId(&navId)) || navId == 0 ||
+                        navId != g_hostPageNavId) {
+                        // about:blank or a cancelled/stale navigation — not
+                        // the host page boot; never mark the core ready.
+                        return S_OK;
+                    }
+                    webview2PageReady();
+                    return S_OK;
+                })
+            .Get(),
             &navCompletedToken);
 
         // Navigate to the host page. Theme arrives via WebMessage after boot
         // (no query string: file:// URLs with a query may fail to resolve).
         // MDN: Navigate expects a URI, not a filesystem path — a bare
         // "C:\...\index.html" was treated as a relative URL and failed to
-        // load the bundle (the preview stayed blank in WebView2). Percent-
-        // encode the leading slash shape and use the file:/// scheme.
-        std::wstring page = hostPageDirectory() + L"\\index.html";
-        std::wstring uri;
-        uri.reserve(page.size() + 16);
-        for (const wchar_t c : page) {
-            if (c == L'\\') uri += L'/';
-            else if (c == L' ') uri += L"%20";
-            else uri += c;
-        }
-        if (uri.rfind(L"file:///", 0) != 0) {
-            if (uri.size() >= 2 && uri[1] == L':') {
-                uri = L"file:///" + uri;
-            } else {
-                uri = L"file://" + uri;
-            }
-        }
-        g_webview->Navigate(uri.c_str());
+        // load the bundle (the preview stayed blank in WebView2). The URI was
+        // built by toFileUri() above and is reused verbatim here.
+        g_webview->Navigate(g_internalPageUri.c_str());
 
         // MDN: the panel may already be sized — controller creation is async,
         // so apply the current client rect now (WM_SIZE only fires on changes).
@@ -243,6 +560,7 @@ void createControllerForPanel() {
         utils::Log::error("controller creation requested without environment/panel");
         return;
     }
+    g_controllerIssuedGeneration = g_lifecycleGeneration;
     const HRESULT hr = g_environment->CreateCoreWebView2Controller(
         parent, &g_controllerHandler);
     if (FAILED(hr)) {
@@ -277,6 +595,7 @@ bool initWebview2(HWND /*parent*/, bool darkTheme, std::function<void(const std:
     CreateDirectoryW(npp::pluginConfigDir().c_str(), nullptr);
     CreateDirectoryW(userDataFolder.c_str(), nullptr);
     g_environmentInitPending = true;
+    g_environmentIssuedGeneration = g_lifecycleGeneration;
     const HRESULT hr = g_createEnvironment(nullptr, userDataFolder.c_str(), nullptr, &g_environmentHandler);
     if (FAILED(hr)) {
         g_environmentInitPending = false;
@@ -295,11 +614,36 @@ void resizeWebview2(int width, int height) {
 void postJsonToPreview(const std::string& json) {
     if (g_webview == nullptr) return;
     const std::wstring wide = utils::utf8ToWide(json);
-    g_webview->PostWebMessageAsJson(wide.c_str());
+    // MDN: transport is the STRING variant — PostWebMessageAsJson never
+    // delivered to the page in the live environment (observed with the
+    // webmessage probe: page->host postMessage worked, host->page AsJson
+    // silently vanished). The JS side JSON.parse()s string payloads —
+    // see decodeHostMessage in preview/src/api.js.
+    g_webview->PostWebMessageAsString(wide.c_str());
 }
 
 bool isWebview2Ready() {
     return g_webview != nullptr;
+}
+
+bool showPrintUI() {
+    if (g_webview == nullptr) return false;
+    // MDN: ICoreWebView2_16::ShowPrintUI (SDK 1.0.4370.26; runtime 1.0.1518+).
+    // SYSTEM = native Windows print dialog, the one Notepad++ users know;
+    // BROWSER = Edge's own print preview dialog (not used here).
+    Microsoft::WRL::ComPtr<ICoreWebView2_16> webview16;
+    if (FAILED(g_webview.As(&webview16)) || webview16 == nullptr) {
+        utils::Log::warn("print: ICoreWebView2_16 unavailable (runtime too old)");
+        return false;
+    }
+    const HRESULT hr = webview16->ShowPrintUI(COREWEBVIEW2_PRINT_DIALOG_KIND_SYSTEM);
+    if (FAILED(hr)) {
+        utils::Log::error("print: ShowPrintUI failed (hr=" +
+                          std::to_string(static_cast<long>(hr)) + ")");
+        return false;
+    }
+    utils::Log::info("print: system print dialog requested");
+    return true;
 }
 
 void setWebview2PageReadyCallback(std::function<void()> onReady) {
@@ -307,6 +651,10 @@ void setWebview2PageReadyCallback(std::function<void()> onReady) {
 }
 
 void destroyWebview2() {
+    // MDN: audit fix — invalidate every in-flight async completion FIRST:
+    // a stale environment/controller handler arriving after this point must
+    // not write into the (about-to-be-cleared) globals.
+    ++g_lifecycleGeneration;
     if (g_controller != nullptr) {
         g_controller->Close();
         g_controller.Reset();
@@ -316,9 +664,33 @@ void destroyWebview2() {
     g_environmentInitPending = false;
     g_panelHandle = nullptr;
     g_messageHandler = nullptr;
+    g_internalPageUri.clear();
+    g_internalDirUri.clear();
+    g_hostPageNavId = 0;
 }
 
 } // namespace mn::render
 
-#endif // MDN_HAS_WEBVIEW2
+#else // !MDN_HAS_WEBVIEW2
 
+// MDN: builds without the vendored SDK headers still link: the preview panel
+// shows its fallback surface and both export and print report "not ready".
+#include "render/webview2_controller.h"
+
+#include <functional>
+#include <string>
+
+namespace mn::render {
+
+bool initWebview2(HWND, bool, std::function<void(const std::string&)>) { return false; }
+void resizeWebview2(int, int) {}
+void postJsonToPreview(const std::string&) {}
+bool isWebview2Ready() { return false; }
+bool showPrintUI() { return false; }
+void setWebview2PageReadyCallback(std::function<void()>) {}
+void destroyWebview2() {}
+void setPanelHandleForController(HWND, std::wstring, bool) {}
+
+} // namespace mn::render
+
+#endif // MDN_HAS_WEBVIEW2

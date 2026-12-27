@@ -24,7 +24,10 @@ export function utf8ByteOffsetsToCharIndices(text, offsets) {
 }
 
 // Slices sections [{id, startOffset, endOffset}] (UTF-8 byte offsets) out of
-// the decoded text and returns [{id, text}] for the section pipeline.
+// the decoded text and returns [{id, startOffset, text}] for the section
+// pipeline. MDN: startOffset is preserved (byte offset) — M4 taskToggle maps
+// a checkbox click back to a source byte offset (section.startOffset +
+// marker offset inside the section).
 export function sliceSectionsByUtf8Offsets(text, sections) {
   const offsets = [];
   for (const section of sections) {
@@ -33,6 +36,7 @@ export function sliceSectionsByUtf8Offsets(text, sections) {
   const indices = utf8ByteOffsetsToCharIndices(text, offsets);
   return sections.map((section, i) => ({
     id: section.id !== undefined ? section.id : i,
+    startOffset: section.startOffset || 0,
     text: text.slice(indices[i * 2], indices[i * 2 + 1]),
   }));
 }

@@ -7,8 +7,8 @@
 //
 // MDN: single-pass line-oriented scanner. Inline spans (emphasis, code,
 // links) are detected on the line they start; multi-line constructs that
-// matter (fences, setext underlines) are handled with the same fence
-// tracking rules as markdown/section_split.cpp.
+// matter (fences, setext underlines, GFM table header/delimiter rows) are
+// handled with the same fence tracking rules as markdown/section_split.cpp.
 
 #pragma once
 
@@ -26,9 +26,14 @@ constexpr int kStyleHeading = 1;     // heading text (not the #'s)
 constexpr int kStyleMarker = 2;      // service characters: #, **, -, >, ` markers
 constexpr int kStyleEmphasis = 3;   // *italic* text
 constexpr int kStyleStrong = 4;     // **bold** text
-constexpr int kStyleCode = 5;       // `code` / fence content
+constexpr int kStyleCode = 5;       // fenced code block content (mono + background)
 constexpr int kStyleQuote = 6;      // blockquote text
 constexpr int kStyleLink = 7;       // link text / url
+// MDN: rev.3 slots (ADR-0002 rev.3, backlog P1.1). 0..7 keep their old
+// meanings; 8..10 are additive and fit well inside STYLE_MAX (255).
+constexpr int kStyleStrikethrough = 8;  // ~~text~~ content (indicator INDIC_STRIKE)
+constexpr int kStyleCodeInline = 9;     // `inline code` (mono, no background)
+constexpr int kStyleFenceInfo = 10;     // fence info-string (language name)
 
 // One styled run: [start, start+length) in document coordinates.
 struct StyleRun {

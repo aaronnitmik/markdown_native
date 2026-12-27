@@ -85,11 +85,171 @@ TEST(MarkdownStyler, InlineCode) {
     const auto runs = styleMarkdown(doc);
     const size_t tick = doc.find('`');
     const size_t text = doc.find("SCI");
-    EXPECT_EQ(styleAt(runs, static_cast<int>(tick)), kStyleCode);
-    EXPECT_EQ(styleAt(runs, static_cast<int>(text)), kStyleCode);
+    // MDN: inline code has its own slot (mono, no background), distinct from
+    // fenced block code (kStyleCode).
+    EXPECT_EQ(styleAt(runs, static_cast<int>(tick)), kStyleCodeInline);
+    EXPECT_EQ(styleAt(runs, static_cast<int>(text)), kStyleCodeInline);
     // After the closing backtick: default.
     const size_t after = doc.find("here");
     EXPECT_EQ(styleAt(runs, static_cast<int>(after)), kStyleDefault);
+}
+
+TEST(MarkdownStyler, InlineCodeDiffersFromBlockCode) {
+    const std::string doc = "`inline`\n\n```cpp\nblock\n```\n";
+    const auto runs = styleMarkdown(doc);
+    const size_t inlineText = doc.find("inline");
+    const size_t blockText = doc.find("block");
+    EXPECT_EQ(styleAt(runs, static_cast<int>(inlineText)), kStyleCodeInline);
+    EXPECT_EQ(styleAt(runs, static_cast<int>(blockText)), kStyleCode);
+    EXPECT_NE(kStyleCodeInline, kStyleCode);
+}
+
+TEST(MarkdownStyler, StrikethroughPaired) {
+    const std::string doc = "a ~~old~~ b\n";
+    const auto runs = styleMarkdown(doc);
+    expectRunsCover(runs, static_cast<int>(doc.size()));
+    const size_t open = doc.find("~~");
+    const size_t text = doc.find("old");
+    const size_t close = doc.find("~~", open + 2);
+    EXPECT_EQ(styleAt(runs, static_cast<int>(open)), kStyleMarker);
+    EXPECT_EQ(styleAt(runs, static_cast<int>(open) + 1), kStyleMarker);
+    EXPECT_EQ(styleAt(runs, static_cast<int>(text)), kStyleStrikethrough);
+    EXPECT_EQ(styleAt(runs, static_cast<int>(close)), kStyleMarker);
+    EXPECT_EQ(styleAt(runs, static_cast<int>(doc.find('b'))), kStyleDefault);
+}
+
+TEST(MarkdownStyler, StrikethroughUnpairedIsDefault) {
+    const std::string doc = "a ~~old b\n";
+    const auto runs = styleMarkdown(doc);
+    expectRunsCover(runs, static_cast<int>(doc.size()));
+    const size_t mark = doc.find("~~");
+    const size_t text = doc.find("old");
+    EXPECT_EQ(styleAt(runs, static_cast<int>(mark)), kStyleDefault);
+    EXPECT_EQ(styleAt(runs, static_cast<int>(text)), kStyleDefault);
+}
+
+TEST(MarkdownStyler, SingleTildeIsDefault) {
+    const std::string doc = "a ~ b\n";
+    const auto runs = styleMarkdown(doc);
+    EXPECT_EQ(styleAt(runs, static_cast<int>(doc.find('~'))), kStyleDefault);
+}
+
+TEST(MarkdownStyler, FenceInfoString) {
+    const std::string doc = "```js\nconst x = 1;\n```\n";
+    const auto runs = styleMarkdown(doc);
+    expectRunsCover(runs, static_cast<int>(doc.size()));
+    EXPECT_EQ(styleAt(runs, 0), kStyleMarker);            // '`'
+    EXPECT_EQ(styleAt(runs, 2), kStyleMarker);            // third '`'
+    EXPECT_EQ(styleAt(runs, 3), kStyleFenceInfo);         // 'j'
+    EXPECT_EQ(styleAt(runs, 4), kStyleFenceInfo);         // 's'
+    const size_t content = doc.find("const");
+    EXPECT_EQ(styleAt(runs, static_cast<int>(content)), kStyleCode);
+    // Closing fence stays marker-styled.
+    const size_t close = doc.find("```", content);
+    EXPECT_EQ(styleAt(runs, static_cast<int>(close)), kStyleMarker);
+}
+
+TEST(MarkdownStyler, FenceInfoStringSkipsSpaces) {
+    const std::string doc = "```  cpp\nint x;\n```\n";
+    const auto runs = styleMarkdown(doc);
+    // Spaces between the marker and the language stay marker-styled.
+    EXPECT_EQ(styleAt(runs, 3), kStyleMarker);
+    EXPECT_EQ(styleAt(runs, 4), kStyleMarker);
+    EXPECT_EQ(styleAt(runs, 5), kStyleFenceInfo);
+    EXPECT_EQ(styleAt(runs, 7), kStyleFenceInfo);
+    const size_t content = doc.find("int");
+    EXPECT_EQ(styleAt(runs, static_cast<int>(content)), kStyleCode);
+}
+
+TEST(MarkdownStyler, FenceWithoutInfoStringHasNoInfoRun) {
+    const std::string doc = "```\ncode\n```\n";
+    const auto runs = styleMarkdown(doc);
+    const size_t content = doc.find("code");
+    EXPECT_EQ(styleAt(runs, static_cast<int>(content)), kStyleCode);
+    // No byte on the opening line is info-styled.
+    for (const StyleRun& r : runs) {
+        if (r.start < 3) {
+            EXPECT_NE(r.style, kStyleFenceInfo);
+        }
+    }
+}
+
+TEST(MarkdownStyler, TableHeaderSeparatorAndData) {
+    const std::string doc = "| A | B |\n|---|---|\n| 1 | 2 |\n";
+    const auto runs = styleMarkdown(doc);
+    expectRunsCover(runs, static_cast<int>(doc.size()));
+    const size_t header = doc.find("A");
+    const size_t headerPipe = doc.find('|');
+    const size_t sep = doc.find("|---|");
+    const size_t data = doc.find('1');
+    EXPECT_EQ(styleAt(runs, static_cast<int>(headerPipe)), kStyleStrong);
+    EXPECT_EQ(styleAt(runs, static_cast<int>(header)), kStyleStrong);
+    EXPECT_EQ(styleAt(runs, static_cast<int>(sep)), kStyleMarker);
+    EXPECT_EQ(styleAt(runs, static_cast<int>(data)), kStyleDefault);
+}
+
+TEST(MarkdownStyler, TableHeaderSuppressesInlineMarkup) {
+    const std::string doc = "| **Bold** | `code` |\n|---|---|\n| x | y |\n";
+    const auto runs = styleMarkdown(doc);
+    const size_t bold = doc.find("Bold");
+    const size_t code = doc.find("code");
+    // Header row is bold-styled as a whole, not inline strong/code.
+    EXPECT_EQ(styleAt(runs, static_cast<int>(bold)), kStyleStrong);
+    EXPECT_EQ(styleAt(runs, static_cast<int>(code)), kStyleStrong);
+    // Data row still runs inline markup normally.
+    const size_t x = doc.find('x');
+    EXPECT_EQ(styleAt(runs, static_cast<int>(x)), kStyleDefault);
+}
+
+TEST(MarkdownStyler, TableWithoutOuterPipes) {
+    const std::string doc = "A | B\n---|---\n1 | 2\n";
+    const auto runs = styleMarkdown(doc);
+    const size_t header = doc.find('A');
+    const size_t sep = doc.find("---");
+    const size_t data = doc.find('1');
+    EXPECT_EQ(styleAt(runs, static_cast<int>(header)), kStyleStrong);
+    EXPECT_EQ(styleAt(runs, static_cast<int>(sep)), kStyleMarker);
+    EXPECT_EQ(styleAt(runs, static_cast<int>(data)), kStyleDefault);
+}
+
+TEST(MarkdownStyler, PipeLineWithoutDelimiterIsNotTable) {
+    const std::string doc = "a | b\nplain text\n";
+    const auto runs = styleMarkdown(doc);
+    EXPECT_EQ(styleAt(runs, static_cast<int>(doc.find('a'))), kStyleDefault);
+    EXPECT_EQ(styleAt(runs, static_cast<int>(doc.find('|'))), kStyleDefault);
+    EXPECT_EQ(styleAt(runs, static_cast<int>(doc.find("plain"))), kStyleDefault);
+}
+
+TEST(MarkdownStyler, AutolinkHttpAndHttps) {
+    const std::string doc = "see http://example.com/a then https://two.test/b?q=1 end\n";
+    const auto runs = styleMarkdown(doc);
+    expectRunsCover(runs, static_cast<int>(doc.size()));
+    const size_t http = doc.find("http://");
+    const size_t httpEnd = doc.find(' ', http);
+    EXPECT_EQ(styleAt(runs, static_cast<int>(http)), kStyleLink);
+    EXPECT_EQ(styleAt(runs, static_cast<int>(httpEnd - 1)), kStyleLink);
+    EXPECT_EQ(styleAt(runs, static_cast<int>(httpEnd + 1)), kStyleDefault); // 't' of then
+    const size_t https = doc.find("https://");
+    const size_t httpsEnd = doc.find(' ', https);
+    EXPECT_EQ(styleAt(runs, static_cast<int>(https)), kStyleLink);
+    EXPECT_EQ(styleAt(runs, static_cast<int>(httpsEnd - 1)), kStyleLink);
+    EXPECT_EQ(styleAt(runs, static_cast<int>(doc.find("end"))), kStyleDefault);
+}
+
+TEST(MarkdownStyler, AutolinkStopsAtAngleBracket) {
+    const std::string doc = "go http://x.test<tag> now\n";
+    const auto runs = styleMarkdown(doc);
+    const size_t lt = doc.find('<');
+    EXPECT_EQ(styleAt(runs, static_cast<int>(lt - 1)), kStyleLink);
+    EXPECT_EQ(styleAt(runs, static_cast<int>(lt)), kStyleDefault);
+}
+
+TEST(MarkdownStyler, NoProtocolIsNotAutolink) {
+    const std::string doc = "www.example.com and example.com and ftp://x\n";
+    const auto runs = styleMarkdown(doc);
+    EXPECT_EQ(styleAt(runs, static_cast<int>(doc.find("www"))), kStyleDefault);
+    EXPECT_EQ(styleAt(runs, static_cast<int>(doc.find("example.com"))), kStyleDefault);
+    EXPECT_EQ(styleAt(runs, static_cast<int>(doc.find("ftp"))), kStyleDefault);
 }
 
 TEST(MarkdownStyler, StrongAndEmphasis) {

@@ -13,6 +13,7 @@
 
 import { getMarkdownIt } from './markdown_extension.js';
 import { sanitizeSectionHtml } from './html_sanitizer.js';
+import { createSlugRegistry } from './anchors.js';
 
 // MDN: section hash — StackEdit used sectionUtils.sectionHash; for the port
 // a simple FNV-1a over the section markdown is deterministic and fast.
@@ -26,9 +27,18 @@ export function sectionHash(text) {
 }
 
 // MDN: convert one section's markdown to sanitized HTML.
-export async function renderSection(sectionText, presetName) {
+// `sectionStart` (byte offset of the section in the document, optional)
+// rides on the render env so token rules can map DOM nodes back to source
+// offsets (taskToggle checkboxes, data-mdn-task-offset).
+// `slugRegistry` — shared per-document unique-slug registry: sections render
+// independently but anchor ids must stay unique ACROSS the document (audit
+// fix: two sections with the same heading used to emit duplicate id attrs,
+// breaking #anchor navigation for every section after the first).
+export async function renderSection(sectionText, presetName, sectionStart = 0, slugRegistry = null) {
   const md = await getMarkdownIt(presetName);
-  const rawHtml = md.render(sectionText);
+  const env = { mdnSectionStart: sectionStart };
+  if (slugRegistry) env.mdnUniqueSlug = slugRegistry;
+  const rawHtml = md.render(sectionText, env);
   return sanitizeSectionHtml(rawHtml);
 }
 
@@ -109,8 +119,20 @@ export function applySectionUpdates(
     }
   }
 
-  const renderPromises = changed.map((update) =>
-    renderSection(update.text, presetName).then((html) => {
+  // MDN: audit fix (anchor ids) — one slug registry for the WHOLE document
+  // render, shared by every changed section. Previously each renderSection
+  // call created its own registry (env.mdnUniqueSlug defaulted inside
+  // applyAnchors), so identical headings in different sections collided.
+  const slugRegistry = createSlugRegistry();
+
+  const renderPromises = changed.map((update) => {
+    // MDN: M4 taskToggle — sections need their document start offset so the
+    // checkbox marker offsets are absolute, not section-relative.
+    const section = sections.find((s) => s.id === update.sectionId);
+    const sectionStart = section && section.startOffset !== undefined
+      ? section.startOffset
+      : 0;
+    return renderSection(update.text, presetName, sectionStart, slugRegistry).then((html) => {
       let el = findSectionElement(container, update.sectionId);
       if (!el) {
         el = container.ownerDocument.createElement('div');
@@ -120,8 +142,8 @@ export function applySectionUpdates(
       }
       el.innerHTML = html;
       return { sectionId: update.sectionId, hash: update.hash, html, el };
-    }),
-  );
+    });
+  });
 
   return Promise.all(renderPromises).then((results) => {
     for (const r of results) {

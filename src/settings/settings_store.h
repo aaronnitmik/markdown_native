@@ -20,6 +20,14 @@ struct Settings {
     bool previewPanelVisible = true;
     // Diagnostic log (off by default in Release).
     bool logEnabled = false;
+    // Backlog P1.3: show the preview panel automatically when a Markdown
+    // buffer is activated, if the panel is currently hidden. Non-Markdown
+    // buffers never open the panel; leaving Markdown does not hide it.
+    bool autoShowPreview = false;
+    // Backlog P1.2: heading-based code folding (fold margin, per-heading
+    // sections). Default ON; when turned off the fold levels are reset and the
+    // fold margin is hidden again.
+    bool headingFoldingEnabled = true;
 };
 
 // Loads the INI (defaults when missing/corrupt). Call once on NPPN_READY
@@ -45,5 +53,10 @@ void setPerFileOverride(const std::wstring& filePath, int value);
 // True when the plugin features should be active for this file:
 // override when present, otherwise the automatic markdown default.
 bool featureActiveFor(const std::wstring& filePath, bool isMarkdown);
+
+// Backlog P1.3 auto-show policy (pure, unit-tested): show the preview iff the
+// activated buffer is Markdown, the AutoShowPreview setting is enabled, and
+// the panel is currently hidden. Non-Markdown buffers never open the panel.
+bool shouldAutoShow(bool isMarkdownBuffer, bool settingEnabled, bool panelCurrentlyVisible);
 
 } // namespace mn::settings

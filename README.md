@@ -42,6 +42,14 @@ The preview supports tables, fenced code, footnotes, definition lists and emoji.
 It updates changed sections as you type. **For documents over 2 MiB, save the
 file to refresh the preview.** Editing, undo and file management stay in Notepad++.
 
+### Finding text
+
+Use Notepad++'s native **Find/Replace** (**Ctrl+F**); it searches the Markdown
+source and works the same whether focus is in the editor or in the preview
+panel. The preview has no search of its own: WebView2 browser accelerator keys
+are disabled so the find bar never competes with Notepad++'s Find, and there is
+only one find mechanism.
+
 ## Building from source
 
 Use Visual Studio 2022 with the Desktop development with C++ workload, CMake

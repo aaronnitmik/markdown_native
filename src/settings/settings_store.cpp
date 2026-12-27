@@ -18,6 +18,8 @@ constexpr wchar_t kSectionPerFile[] = L"PerFile";
 constexpr wchar_t kKeyScrollSync[] = L"ScrollSync";
 constexpr wchar_t kKeyPreviewPanelVisible[] = L"PreviewPanelVisible";
 constexpr wchar_t kKeyLogEnabled[] = L"LogEnabled";
+constexpr wchar_t kKeyAutoShowPreview[] = L"AutoShowPreview";
+constexpr wchar_t kKeyHeadingFolding[] = L"HeadingFolding";
 
 std::wstring g_iniPath;
 Settings g_settings;
@@ -75,6 +77,12 @@ void load(const std::wstring& configDir) {
     // MDN: log defaults to OFF in Release; opt-in via INI.
     g_settings.logEnabled =
         GetPrivateProfileIntW(kSectionSettings, kKeyLogEnabled, 0, g_iniPath.c_str()) != 0;
+    // MDN: backlog P1.3 — auto-show preview defaults to OFF.
+    g_settings.autoShowPreview =
+        GetPrivateProfileIntW(kSectionSettings, kKeyAutoShowPreview, 0, g_iniPath.c_str()) != 0;
+    // MDN: backlog P1.2 — heading folding defaults to ON.
+    g_settings.headingFoldingEnabled =
+        GetPrivateProfileIntW(kSectionSettings, kKeyHeadingFolding, 1, g_iniPath.c_str()) != 0;
 
     // [PerFile]: "path=0/1" lines. NamesList returns "key1\0key2\0...\0\0".
     const std::vector<wchar_t> names = readPerFileSection();
@@ -103,6 +111,12 @@ void save() {
                                g_iniPath.c_str());
     WritePrivateProfileStringW(kSectionSettings, kKeyLogEnabled,
                                g_settings.logEnabled ? L"1" : L"0",
+                               g_iniPath.c_str());
+    WritePrivateProfileStringW(kSectionSettings, kKeyAutoShowPreview,
+                               g_settings.autoShowPreview ? L"1" : L"0",
+                               g_iniPath.c_str());
+    WritePrivateProfileStringW(kSectionSettings, kKeyHeadingFolding,
+                               g_settings.headingFoldingEnabled ? L"1" : L"0",
                                g_iniPath.c_str());
     // Rewrite the whole [PerFile] section.
     WritePrivateProfileStringW(kSectionPerFile, nullptr, nullptr, g_iniPath.c_str());
@@ -144,6 +158,10 @@ bool featureActiveFor(const std::wstring& filePath, bool isMarkdown) {
         return override == 1;
     }
     return isMarkdown;
+}
+
+bool shouldAutoShow(bool isMarkdownBuffer, bool settingEnabled, bool panelCurrentlyVisible) {
+    return isMarkdownBuffer && settingEnabled && !panelCurrentlyVisible;
 }
 
 } // namespace mn::settings

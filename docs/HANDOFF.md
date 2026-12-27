@@ -1,18 +1,59 @@
-# Handoff: MarkdownNative 0.6.11 validation
+# Handoff: MarkdownNative 0.7.0 (audit fixes in progress)
 
-Дата последнего обновления: 2026-12-27 13:41 (Europe/Moscow).
+Дата последнего обновления: 2026-12-28 01:20 (Europe/Moscow).
 Этот файл — краткая точка восстановления состояния для продолжения работы
-после потери контекста.
+после потери контекста. Читай его вместе с AGENTS.md до начала действий.
+
+## ГОРЯЧЕЕ (сделано 2026-12-28 поздним вечером, до коммита)
+
+### Найден и закрыт «молчаливый превью» на task-list документах
+
+Симптом: превью не показывало НИЧЕГО на файлах с task-списками; в логе
+`sectionsChanged` не приходил вообще; ctest зелёный.
+
+- Корень: `preview/src/core/tasklist.js` — core-рула markdown-it читала
+  несуществующую переменную `env` (в core-руле доступен только `state`;
+  render-env — это `state.env`). Рендер любой секции с task-списком кидал
+  `env is not defined`, pipeline молчал. Golden-тесты не ловили (кейсы без
+  task-list).
+- Фикс: счётчик ординалов на `state.env` (см. коммент `// MDN: bugfix`);
+  регрессия — `preview/test/cases/tasklist.md` + golden для 4 пресетов.
+- Live-проверено (Debug в Program Files, лог): `sectionsChanged` приходит,
+  `renderMs=9 rttMs=10` (бюджет ≤100 мс), клик по чекбоксу →
+  `taskToggle{offset:177,checked:true}` → `taskToggle: marker at byte 177
+  -> [x]` → повторный рендер. M4-концевой путь работает end-to-end.
+- Транспорт host→page переведён на `PostWebMessageAsString` (AsJson в этом
+  окружении не доставлялся; decodeHostMessage парсит строки, см. ниже
+  раздел «Загадка AsJson»).
+
+### Загадка AsJson (открытый вопрос)
+
+`PostWebMessageAsJson` не доставлял сообщения странице (page→host
+postMessage работал, host→page — нет). Причина не установлена (не
+runtime-версия загрузчика — 161kb, не JSON-валидность, не тайминг). Обход:
+строковый транспорт + JSON.parse. TODO: при обновлении WebView2 SDK
+перепроверить и вернуть AsJson (или найти причину).
+
+### Деплой в основной N++ — НУЖЕН повторный UAC
+
+Последний успешный деплой: 01:12 (Debug с клик-пробой). Чистая сборка
+(без проб) — deploи в 01:16 и 01:18 отклонены пользователем (UAC-диалог
+отменён: «operation was canceled by the user»). В Program Files сейчас
+DLL от 01:12 с временной инструментацией (клик-проба: кликает первый
+чекбокс через 1.5 с после старта — НЕ оставлять в проде).
+
+Требуется: пересобрать (уже собрано: exit=0, ctest 169/169, npm test
+46/46), задеплоить `build\win-x64-debug\Debug\MarkdownNative.dll` +
+`resources\preview\*` в `C:\Program Files\Notepad++\plugins\MarkdownNative\`
+(Release для финального деплоя), предупредив владельца про UAC.
 
 ## Текущее состояние Git
 
-- Ветка: `main`, запушен в origin (HEAD `18fc6d8`).
-- Незакоммиченных изменений нет (кроме `AGENTS.md` в `.gitignore` и
-  диагностических скриптов в `build/plugins-admin/`, не для коммита).
-- `18fc6d8` `docs: add backlog with 0.7.0 plan and market analysis` —
-  создан `docs/BACKLOG.md`: P0 = шрифт/масштаб/кнопки превью (требование
-  владельца), P1 = приоритизированный анализ рынка (Typora issues, N++ core
-  issues, PR конкурентов в nppPluginList).
+- Ветка: `main`, HEAD `4b6bff8` (2026-12-27), запушен в origin.
+- Рабочее дерево содержит накопленные изменения 0.7.0 (P1.4/P1.6/P1.8/
+  P1.9/P1.10 + подсветка/folding + аудит-фиксы + tasklist env-фикс, см.
+  «Текущая работа»); полный список — `git status --short`. Диагностические
+  скрипты в `build/plugins-admin/` и `AGENTS.md` — не для коммита.
 
 ## Сделанные изменения в рабочем дереве
 
@@ -141,32 +182,339 @@ N++ перезапущен.
 Проверка «живьём» после деплоя Release 0.6.11 в основной N++ была выполнена
 ранее (см. CHANGELOG): превью рендерит, тёмная тема, scroll sync — OK.
 
+## Текущая работа: 0.7.0 — фиксы по двум аудитам (рабочее дерево, 2026-12-28)
+
+Раздел дополняется по мере выполнения; общий статус рабочего дерева —
+`git status --short`. Фиксы применяются в порядке: XSS → WebView2 race →
+taskToggle (M4) → якоря/дубликаты id → прочие средние.
+
+### Аудит-фикс XSS-санитайзера (сделано, 2026-12-27)
+
+- `preview/src/core/html_sanitizer.js`: рекурсивная санитизация
+  (`sanitizeNode`) на основе DOM-парсера вместо regex-декодирования;
+  unwrap неизвестных тегов с сохранением текста; allowlist атрибутов;
+  URL-политика (P1.10) сохранена.
+- `preview/test/sanitizer_dom.test.js` — 6 DOM-тестов разворачивания
+  вложенных полезных нагрузок (`<img onerror>` внутри unwrap, `<style>`
+  cdruckenbold, entity-обходы).
+- `resources/preview/index.html`: CSP ужесточён — `script-src 'self'`
+  (инлайн убран), бутстрап вынесен в `resources/preview/boot.js`.
+- `CMakeLists.txt`: тест `preview_sanitizer_dom_js`.
+- Проверено: `npm test` 39/39, ctest x64-debug зелёный, бандл 166.6kb.
+
+### Аудит-фикс WebView2 lifecycle race (сделано, 2026-12-27)
+
+- `src/render/webview2_controller.cpp`: generation-счётчики
+  `g_lifecycleGeneration` / `g_environmentIssuedGeneration` /
+  `g_controllerIssuedGeneration`; stale-комплеты Environment/Controller
+  игнорируются (осиротевший controller закрывается `Close()`);
+  `NavigationCompleted` проверяет `get_IsSuccess()` (провал навигации больше
+  не выставляет `webview2PageReady`); `destroyWebview2()` первым делом
+  инкрементирует поколение. Всё в UI-потоке N++.
+
+### M4 taskToggle — клик чекбокса правит исходник (сделано, 2026-12-28)
+
+Подход: markdown-it токены не несут байтовых оффсетов источника, поэтому
+чекбокс несёт порядковый номер в секции (`data-mdn-task-index`) и состояние
+источника на момент рендера (`data-mdn-task-marked`); клик ре-сканирует
+текст секции для N-го маркера и вычисляет UTF-8 байтовый оффсет
+(UTF-16→UTF-8 конвертация), C++ валидирует байт маркера перед правкой.
+
+**LIVE-проверено 2026-12-28** (Debug-сборка в Program Files, файл
+`.npp-portable/md-content.md`): клик по первому чекбоксу →
+`taskToggle{offset:177,checked:true}` → `taskToggle: marker at byte 177 ->
+[x]` → SCN_MODIFIED → повторный setContent → sectionsChanged
+(renderMs=1 rttMs=26). Флип в буфере подтверждён логом applyTaskToggle.
+Примечание: проверка на .txt-файле корректно блокируется («not a markdown
+buffer») — гейт работает.
+
+- `preview/src/core/tasklist.js`: core-рула пишет `state.env.mdnTaskOrdinal`
+  счётчик (**исправлено с `env` → `state.env`: несуществующая переменная
+  валила весь рендер task-документов — см. «ГОРЯЧЕЕ»**); renderer
+  `paragraph_open` эмитит
+  `<input type=checkbox ... data-mdn-task-index=N data-mdn-task-marked=0|1>`.
+- `preview/src/core/html_sanitizer.js`: `data-mdn-task-index`,
+  `data-mdn-task-marked` в ALLOWED_ATTRS.
+- `preview/src/core/utf8_offsets.js`: `sliceSectionsByUtf8Offsets`
+  возвращает `startOffset` (байтовый) в каждом объекте секции.
+- `preview/src/core/section_pipeline.js`: `renderSection(text, preset,
+  sectionStart, slugRegistry)` — env `mdnSectionStart` + общий на документ
+  реестр слагов (см. ниже фикс дубликатов якорей).
+- `preview/src/main.js`: `state.lastContent` ({text, sections} последнего
+  рендера); `TASK_MARKER_RE` + `nthTaskMarkerByteOffset(sectionText,
+  ordinal)` — UTF-16→UTF-8 скан; `routeTaskClick(event)` — click-listener на
+  контейнере: INPUT[checkbox] → ближайшая `.mdn-section` → секция по id →
+  оффсет → `coreMessages.taskToggle(absolute, nextChecked)`;
+  `state.lastContent` обновляется в `runRender`.
+- `src/render/task_toggle.{h,cpp}` — парсер
+  `parseTaskToggleMessage(json, outOffset, outChecked)` (тот же формат
+  строгости, что link_click: `\uXXXX`+суррогаты, unknown keys skip,
+  trailing garbage reject; uint64 c overflow-guard `value > (MAX-digit)/10`).
+- `src/render/task_toggle_command.{h,cpp}` — `applyTaskToggle(offset,
+  checked)`: гейты markdown-буфер/readonly/длина; валидация байта по
+  `offset+1` (' '/'x'/'X') через `SCI_GETCHARAT` (stale-оффсет не может
+  испортить документ); `SCI_SETTARGETRANGE(offset+1, offset+2)` +
+  `SCI_REPLACETARGET` 1 байт внутри `SCI_BEGINUNDOACTION`/`ENDUNDOACTION`.
+- `src/render/preview_panel.cpp`: ветка `"type":"taskToggle"` в
+  `onPreviewMessage` → parse → apply.
+- `CMakeLists.txt`: `task_toggle.cpp` в `mdn_core`, `task_toggle_command.cpp`
+  в `MarkdownNative`, `tests/cpp/test_task_toggle.cpp` в `mdn_tests`,
+  `preview_task_toggle_js` в ctest.
+- `tests/cpp/test_task_toggle.cpp` — 5 кейсов (валидные кадры, whitespace,
+  UINT64_MAX, малформы, overflow, типы).
+- `preview/test/task_toggle.test.js` — 7 кейсов (ordinal-скан, ordered
+  списки, кириллица до буллета, emoji-суррогат, indented, `[x]` в абзаце не
+  маркер, unknown ordinal → null). `preview/package.json` test script.
+- Проверено: ctest win-x64-debug — **169/169 passed**; `npm test` 46/46;
+  бандл 168.1kb. **Live-проверено (см. выше)**: рендер + клик чекбокса
+  end-to-end в реальном N++ 8.9.9.1 x64 (Program Files, Debug-сборка).
+  Не проверялось живьём: x86-сборка, клик на документе >2 секций.
+
+### Фикс дубликатов anchor id (сделано, 2026-12-28)
+
+- `preview/src/core/section_pipeline.js` + `anchors.js`: раньше
+  `env.mdnUniqueSlug` создавался заново на КАЖДЫЙ `md.render` секции, два
+  одинаковых заголовка в разных секциях получали одинаковые `id` →
+  якорная навигация ломалась. Теперь `applySectionUpdates` создаёт ОДИН
+  `createSlugRegistry()` на документ и передаёт его через env во все
+  `renderSection`-вызовы (неизменённые секции свой id сохраняют из
+  previousState — консистентно, т.к. slug зависит только от порядка
+  заголовков ДО него, а порядок стабилен между рендерами).
+- Покрыто косвенно `preview/test/sections.test.js` (6/6).
+
+
+### P1.9 — Paste as Markdown (сделано в рабочем дереве)
+
+- `src/edit/html_to_markdown.{h,cpp}` — чистый потоковый конвертер CF_HTML/HTML →
+  Markdown (`mn::edit::htmlToMarkdown`, `parseCfHtmlHeader`, `extractCfHtmlFragment`,
+  `detectCharsetFromHtml`, `withLineEndings`); добавлен в `mdn_core`.
+- `src/edit/paste_command.{h,cpp}` — Win32-часть: чтение `HTML Format`/`CF_UNICODETEXT`,
+  перекодировка по charset из заголовка/`<meta>`, вставка через
+  `SCI_TARGET*`+`SCI_REPLACETARGET` в `SCI_BEGINUNDOACTION`/`SCI_ENDUNDOACTION`,
+  fallback на простой текст; гейт `npp::isMarkdownBuffer()`.
+- `src/main/plugin.cpp` (+`plugin.h`): новый пункт меню [4] «Paste as Markdown»
+  (`kPasteAsMarkdownIndex = 4`, `kFuncCount = 8`; Auto-show Preview сдвинут на [5],
+  сепаратор [6], About [7]).
+- `tests/cpp/test_html_to_markdown.cpp` — 34 GoogleTest-кейса (CF_HTML-оффсеты,
+  заголовки, абзацы, inline-стили, pre, ссылки/картинки, списки, цитаты, таблицы,
+  entities, пропуск style/script, переносы строк).
+- `docs/CHANGELOG.md` — запись в `## Unreleased`.
+- Проверено: `cmake --build --preset win-x64-debug` без предупреждений `/W4`;
+  `ctest --preset win-x64-debug` — 100/100 passed (включая 34 новых кейса).
+- Не проверялось живьём: вставка из Chrome/Firefox/Word в реальном N++ (нужен запуск
+  N++ и ручной чек-лист), а также x86-сборка.
+
+### P1.6 — аудит scroll-sync (сделано в рабочем дереве)
+
+- Аудит по §5.4: двунаправленность и «последний скроллит» — есть (C++ 16 ms pump →
+  `editorScrolled`; JS scroll → `previewScrolled`; settle 100 мс с обеих сторон);
+  анимации нет — `window.scrollTo` мгновенный (`kScrollAnimMs`, `kAnchorScrollMs`
+  задокументированы как неиспользуемые); ветки «500 мс при skipAnimation» нет;
+  догрузка изображений не триггерит re-measure; resize пересчитывается live на JS.
+- `preview/src/core/scroll_math.js` — чистые `clamp`, `posInSection`,
+  `sectionCoordsFromAnchor`, `targetScrollTop`; `main.js` меряет DOM и вызывает их;
+  `preview/test/scroll_sync.test.js` — 12 тестов (`preview_scroll_sync_js` в ctest).
+- `src/render/scroll_sync.{h,cpp}`: `scrollSyncOnBufferPushed(bufferId)` при смене
+  буфера (`content_pipeline.cpp`, `bufferChanged`); `g_layout.stale` блокирует обе
+  ветки до валидного `sectionsChanged`; `scrollSyncOnSectionsChanged(count)` сверяет
+  `currentBufferId()` с запомненным и число секций с `splitSections(documentText())`;
+  после восстановления — settle-окно 100 мс для preview→editor.
+- `SectionGeometry`/`heights` удалены: `preview_panel.cpp` считает только число
+  секций (`{"id"`), высоты читаются live в JS.
+- Проверено: `cmake --build --preset win-x64-debug` (без /W4 предупреждений),
+  `ctest --preset win-x64-debug` — 124/124 passed (с учётом параллельно
+  добавленных тестов table_format), `preview` `npm test` — 25/25,
+  `npm run build` (бандл 164.4kb). Не проверялось живьём: переключение вкладок и
+  прокрутка в реальном N++.
+
+### P1.8 — Format Table (сделано в рабочем дереве)
+
+- `src/edit/table_format.{h,cpp}` — чистая логика GFM-таблиц (`mn::edit`):
+  `parseTableBlock(lines) -> std::optional<GfmTable>`, `formatTable(const GfmTable&) ->
+  std::vector<std::string>`, `utf8Width(string_view) -> int` (кодпоинты UTF-8, не байты),
+  `lineHasUnescapedPipe(line)`, `findTableBlockAtCursor(text, cursorOffset)` и
+  `formatTableAtCursor(text, cursorOffset) -> std::optional<TableFormatEdit>`
+  (замена + маппинг курсора в ту же строку/ячейку). Определение блока: максимальный
+  прогон подряд идущих строк с неэкранированным `|`, вторая строка — разделитель
+  (`| : - пробелы`, ≥1 дефис, ячейки `^:?-+:?$`), заголовок не длиннее разделителя;
+  ширина колонки = max по кодпоинтам, минимум 3 (`kMinColumnWidth`);
+  `\|` сохраняется в ячейке как есть; крайние пайпы — по стилю заголовка; выравнивания
+  `:---` / `:---:` / `---:` сохраняются; пустые/недостающие ячейки добиваются.
+- `src/edit/table_command.{h,cpp}` — Win32/Scintilla-адаптер `cmdFormatTable()`:
+  гейт `npp::isMarkdownBuffer()`, чтение документа через `SCI_GETTEXTRANGEFULL`
+  (`Sci_TextRangeFull`), курсор/начало выделения (`SCI_GETSELECTIONSTART`), замена
+  блока через `SCI_SETTARGETRANGE` + `SCI_REPLACETARGET` внутри
+  `SCI_BEGINUNDOACTION`/`SCI_ENDUNDOACTION` (один undo-шаг), возврат каретки в ту же
+  ячейку; повторный вызов на уже отформатированной таблице — no-op без undo-шага.
+- `src/main/plugin.cpp` (+`plugin.h`): пункт меню «Format Table» (`kFormatTableIndex = 6`,
+  `kFuncCount = 9`), вставлен после «Auto-show Preview» [5] перед сепаратором [7];
+  About сдвинут на [8]; индексы 0..5 не перенумеровывались. Параллельно другие агенты
+  добавили Export HTML/Print ([7], [8]) — lead выровняет порядок при слиянии.
+- `tests/cpp/test_table_format.cpp` — 24 GoogleTest-кейса (2×2, выравнивания, разные
+  ширины, кириллица/эмодзи, пустые ячейки, `\|`, `\\|`, `|` внутри `` `code` ``,
+  CRLF/LF, один столбец, строки без крайних пайпов, no-op без разделителя/вне таблицы,
+  идемпотентность, маппинг курсора, границы блока).
+- `CMakeLists.txt`: `src/edit/table_format.cpp` в `mdn_core` и `MarkdownNative`,
+  `src/edit/table_command.cpp` в `MarkdownNative`, `tests/cpp/test_table_format.cpp`
+  в `mdn_tests`. `docs/CHANGELOG.md`: строка в `## Unreleased`.
+- Проверено: `cmake --preset win-x64-debug`, `cmake --build --preset win-x64-debug`
+  (без предупреждений `/W4`), `ctest --preset win-x64-debug` — **125/125 passed**
+  (включая 24 новых TableFormat-теста). Не проверялось живьём: запуск команды в
+  реальном N++ и x86-сборка.
+
+### P1.4 — Export HTML + Print (сделано в рабочем дереве)
+
+- `src/render/export_html.{h,cpp}` — чистые функции: `defaultExportName(bufferPath)`
+  (замена последнего расширения на `.html`, пустой путь → `Untitled.html`),
+  `buildRequestExportJson()`, `parseExportHtmlMessage(json, outHtml)` (полный
+  JSON-парсер `exportHtml{v:1,html}`, `\uXXXX` + суррогаты, лишние ключи
+  пропускаются), `writeExportFile(path, html)` (ofstream binary, UTF-8 без BOM).
+- `preview/src/main.js` + `preview/src/core/export_document.js`: обработчик
+  `requestExport` → `exportCurrentDocument()` (flush 25 мс дебаунса, ожидание
+  очереди рендера, клон `#mdn-preview-content`, чекбоксы → `disabled`, CSS из
+  `<style>` документа) → `buildExportDocument()` → `exportHtml` в C++.
+- `src/render/preview_panel.cpp`: в `onPreviewMessage` ветка `exportHtml` →
+  `parseExportHtmlMessage` → `writeExportFile(g_pendingExportPath)`; публичные
+  `requestHtmlExport(savePath)` / `printPreview()` (отложенный экспорт до
+  `previewPanelOnPageReady`, отложенная печать до следующего `sectionsChanged`
+  через `WM_APP+0x51` на панель).
+- `src/render/webview2_controller.cpp`: `showPrintUI()` —
+  `ComPtr<ICoreWebView2_16>::ShowPrintUI(COREWEBVIEW2_PRINT_DIALOG_KIND_SYSTEM)`
+  (нативный диалог Windows); добавлены `#else`-заглушки для сборки без SDK.
+- `src/main/plugin.cpp` (+`plugin.h`): пункты «Export HTML...» [7] и «Print...» [8]
+  (`kExportHtmlIndex = 7`, `kPrintIndex = 8`, `kFuncCount = 11`, сепаратор [9],
+  About [10]); `cmdExportHtml()` — `createPanel()` + `contentPipelineRenderOnDemand()`
+  + `GetSaveFileNameW` (фильтр HTML/All, `lpstrDefExt = html`, `OFN_OVERWRITEPROMPT`);
+  `cmdPrint()` — `createPanel()` + `contentPipelineRenderOnDemand()` +
+  `printPreview()`. Индексы 0..6 не перенумеровывались (Format Table добавлен
+  параллельно); порядок меню: Toggle Preview, sep, Enable, Synchronize Scrolling,
+  Paste as Markdown, Auto-show Preview, Format Table, Export HTML..., Print..., sep,
+  About — lead может переставить при слиянии.
+- `resources/preview/index.html`: блок `@media print` (светлые токены, скрытый
+  статус-бар, перенос кода, без max-width).
+- `tests/cpp/test_export_html.cpp` — 9 тестов (имя файла, JSON-запрос/ответ,
+  экранирование, суррогаты, запись без BOM); `preview/test/export_document.test.js`
+  — 6 тестов (`preview_export_js`); `preview/package.json`: test script.
+- `CMakeLists.txt`: `export_html.cpp` в `mdn_core` и `MarkdownNative`,
+  `test_export_html.cpp` в `mdn_tests`.
+- Проверено: `cmake --build --preset win-x64-debug` (без /W4 предупреждений),
+  `ctest --preset win-x64-debug` — **125/125 passed**, `preview` `npm test` — 25/25,
+  `npm run build` (164.4kb). Не проверялось живьём: реальный диалог печати,
+  сохранение файла через диалог в N++, отображение экспорта в браузере, x86-сборка.
+
+### P1.10 — Безопасность ссылок и HTML (сделано в рабочем дереве)
+
+- Аудит (до правок): `linkClick` из JS в C++ не обрабатывался вовсе (ни в
+  `webview2_controller.cpp`, ни в `preview_panel.cpp`; `main.js` не перехватывал
+  клики; `coreMessages.linkClick` в `api.js` был объявлен, но не использовался;
+  `ShellExecuteW` в `src/` отсутствовал). `NavigationStarting` /
+  `FrameNavigationStarting` / `WebResourceRequested` не были подключены:
+  клик по http-ссылке или `window.location` уводил WebView с host-страницы
+  (страница `preview/index.html` подменялась внешним сайтом), `target=_blank` /
+  `window.open` отменялись (`put_Handled(TRUE)`), но без проверки URI;
+  `LaunchingExternalUriScheme` не отменялся; настройки WebView2 были
+  дефолтными (DevTools/контекстное меню/скрипт-диалоги включены). Санитайзер
+  (`preview/src/core/html_sanitizer.js`) блокировал только
+  `javascript:`/`vbscript:`/`data:` (denylist) — `file:`, `shell:`, `ms-*:`,
+  `ftp:`, `mailto:` и protocol-relative проходили в `href`; `src` разрешал
+  `https://`-картинки (автозагрузка без клика); `iframe`/`script`/`object`
+  в ALLOWED_TAGS отсутствуют (разворачиваются, т.е. не исполняются).
+- `src/utils/url_safety.{h,cpp}` — чистая политика (`mdn_core`):
+  `isSafeExternalUrl` (строго `http://`/`https://`, схема case-insensitive,
+  непустой authority; отклоняет управляющие символы/пробелы внутри, `\`,
+  `"`, `<`, `>`, `https:/slash`, `//host`, UNC, `https://` без хоста и т.п.),
+  `isInternalPreviewUri` (точное совпадение с host-страницей после нормализации:
+  регистр, `\`→`/`, отбрасывание `?`/`#`, percent-decode),
+  `isInternalPreviewResource` (только файлы внутри `preview/`; `..`/`.`/пустые
+  сегменты запрещены).
+- `src/render/external_launch.{h,cpp}` — единственный выход в ОС:
+  `openExternalUrl(url, context)` → `isSafeExternalUrl` → `ShellExecuteW("open")`;
+  всё остальное — `Log::warn` и `false`.
+- `src/render/link_click.{h,cpp}` — `parseLinkClickMessage` (полный JSON-парсер
+  сообщения `{"type":"linkClick","v":1,"url":"..."}`, `\uXXXX` + суррогаты;
+  проверяет только форму — политику URL применяет вызывающий).
+- `src/render/preview_panel.cpp` — `onPreviewMessage`: ветка `linkClick` →
+  `parseLinkClickMessage` → `openExternalUrl(..., "linkClick")`; битое
+  сообщение — `Log::warn`, игнор.
+- `src/render/webview2_controller.cpp` (P1.10): `toFileUri` + `g_internalPageUri` /
+  `g_internalDirUri`; `get_Settings` → `AreDevToolsEnabled(FALSE)`,
+  `AreDefaultContextMenusEnabled(FALSE)`, `AreDefaultScriptDialogsEnabled(FALSE)`,
+  `AreHostObjectsAllowed(FALSE)`; `NavigationStarting` — пропускает только
+  host-страницу, остальное `put_Cancel(TRUE)`, и только при
+  `IsUserInitiated && isSafeExternalUrl` открывает в системном браузере;
+  `FrameNavigationStarting` — только ресурсы `preview/`; `NewWindowRequested` —
+  всегда `put_Handled(TRUE)`, http(s) по клику пользователя → системный браузер;
+  `WebResourceRequested` (`AddWebResourceRequestedFilter(L"*", ALL)`) — только
+  внутренние файлы, остальное синтетический 403; `LaunchingExternalUriScheme`
+  (через `ICoreWebView2_18`, если рантайм поддерживает) — всегда `put_Cancel(TRUE)`;
+  `PermissionRequested` — `COREWEBVIEW2_PERMISSION_STATE_DENY`.
+- `resources/preview/index.html` — CSP meta (`default-src 'none'`;
+  `script-src 'self' 'unsafe-inline' file:`; `img-src file: data:`; `connect-src
+  'none'`; `frame-src`/`child-src`/`object-src`/`media-src`/`base-uri`/`form-action`
+  `'none'`) — вторая линия защиты; проверено headless-Edge на `file://`
+  (inline + внешний скрипт исполняются, локальная картинка грузится, внешняя
+  блокируется).
+- `preview/src/core/link_policy.js` — чистая `classifyLinkHref`: `'anchor'`
+  (`#id`, локальный анимированный скролл 360 мс), `'external'` (строго
+  `http(s)://` с непустым authority → `linkClick` в C++), `'blocked'` (всё
+  остальное). `preview/src/main.js`: обработчики `click`/`auxclick` (средняя
+  кнопка) на контейнере, `preventDefault()` всегда; `scrollToAnchor` с ease-out
+  cubic за `kAnchorScrollMs`; `kAnchorScrollMs` теперь используется
+  (`constants.js` обновлён).
+- `preview/src/core/html_sanitizer.js`: `safeUrl(value, kind)` — allowlist
+  вместо denylist: `href` — только `#fragment` или `http(s)://host…`; `src` —
+  только относительный путь внутри `preview/` (без схемы, `//`, `/`, `\`,
+  `..`); `data:`/`javascript:`/`file:`/`shell:`/`ms-*`/… отбрасываются;
+  `safeUrl` экспортирована для тестов.
+- `preview/test/url_safety.test.js` — 8 тестов (link_policy + safeUrl);
+  `package.json` test script и `CMakeLists.txt` (`preview_url_safety_js`).
+- `tests/cpp/test_link_safety.cpp` — 17 GoogleTest-кейсов: `isSafeExternalUrl`
+  (http/https, регистр, пробелы, опасные схемы, относительные/битые формы,
+  управляющие символы, похожие на схему строки), `isInternalPreviewUri`,
+  `isInternalPreviewResource`, `parseLinkClickMessage`.
+- `CMakeLists.txt`: `external_launch.cpp`, `link_click.cpp`, `url_safety.cpp` в
+  `MarkdownNative`; `url_safety.cpp`, `link_click.cpp` в `mdn_core`;
+  `target_link_libraries(MarkdownNative PRIVATE shell32)`.
+- Проверено: `cmake --preset win-x64-debug`; `cmake --build --preset win-x64-debug`
+  — без предупреждений `/W4` (MarkdownNative, mdn_core, mdn_tests); `ctest --preset
+  win-x64-debug` — **143/143 passed** (включая 17 LinkSafety + `preview_url_safety_js`);
+  `node preview/test/*.test.js` — 33/33; бандл пересобран (`node esbuild.config.mjs`,
+  `mdn-preview.js` 166.5 kb). Не проверялось живьём (N++ не запускался): реальный
+  клик по ссылке/якорю в WebView2, отмена навигации в рантайме, поведение
+  `WebResourceRequested` при загрузке host-страницы, диалог печати. Остаточные
+  риски: локальные относительные картинки вне `preview/` больше не загружаются
+  (по замыслу); удалённые http(s)-картинки не отображаются (по замыслу §10);
+  `LaunchingExternalUriScheme` — только при рантайме с `ICoreWebView2_18`;
+  x86-сборка не проверялась.
+
 ## Дальнейшие действия
 
-1. ~~Закоммитить незакоммиченные изменения~~ — сделано:
-   - `8282d6f` `fix(packaging): harden Plugins Admin archive validation`
-   - `ca3db96` `docs: add handoff journal with 0.6.11 validation status`
-   - `83854f4` `docs: record Plugins Admin validation in 0.6.11 changelog`
-   - всё запушено в `origin/main`.
-2. ~~Загрузить ZIP в GitHub Releases~~ — сделано (2026-12-27):
-   - токен из Windows Credential Manager (учётка `jackofallbrakes` = `aaronnitmik`, owner-доступ);
-   - старые ассеты релиза v0.6.11 удалены, залиты свежие release-сборки:
-     x64 `583a97e5c117e2ce9157eaf8d416294911c1bc2399b88657805ba3a03f065d91`,
-     x86 `57c38504d942867978ce1fd6364de80d4ce89b83b58d8e3ea495f33ecadc0ae9`
-     (скачаны обратно с GitHub и сверены по SHA-256);
-   - форк `aaronnitmik/nppPluginList` (ветка `add-markdownnative`, PR
-     notepad-plus-plus/nppPluginList#1356) обновлён коммитом `d972725`
-     «Update MarkdownNative 0.6.11 package hashes» — id в `src/pl.x64.json` /
-     `src/pl.x86.json` теперь соответствуют залитым ассетам (бинарная замена
-     байтов, дифф ровно 1 строка на файл);
-   - в PR оставлен комментарий о причинах обновления хэшей:
-     https://github.com/notepad-plus-plus/nppPluginList/pull/1356#issuecomment-8118094138
-3. Ожидать ревью/мерж PR 1356 в upstream (notepad-plus-plus/nppPluginList).
+1. ~~Аудит-фиксы XSS / WebView2 race / taskToggle / дубликаты якорей~~ —
+   сделано (см. выше), ожидает коммита.
+2. Оставшиеся средние фиксы из аудита (по убыванию приоритета):
+   - тёмная тема: `applyDarkMode` шлёт `setTheme` только при
+     `g_webviewReady` — если тёмный режим включён до готовности страницы,
+     тема теряется (хранить признак и дослать при `previewPanelOnPageReady`);
+   - `NPPN_FILESAVED` → `contentPipelineRenderOnDemand()` без гейта
+     markdown/размера (форсит рендер любого буфера);
+   - stale large-doc notice: `g_largeNoticeSent` не сбрасывается при
+     переключении буферов A→B (content_pipeline.cpp);
+   - `toFileUri` кодирование `#`/`%`/`?` в путях (webview2_controller.cpp);
+   - `SCN_MODIFIED`-фильтр активной панели (события второй панели, когда
+     активна первая);
+   - `.MD`-регистр в `endsWithAscii` (npp_plugin_api.cpp);
+   - restyle-лимит; `NPPN_LANGCHANGED` (не выключает подсветку при смене
+     языка).
+3. После фиксов: полная сборка x64+x86, полный ctest, деплой Release в
+   `C:\Program Files\Notepad++\plugins\MarkdownNative\` (предупредить
+   пользователя о UAC), живая проверка (клик чекбокса!), CHANGELOG,
+   HANDOFF, коммит.
+4. Ожидать ревью/мерж PR 1356 в upstream (notepad-plus-plus/nppPluginList).
    Инструменты: `build/plugins-admin/mdn-live/update_release_assets.ps1`,
    `patch_pl_hashes.py`, `check_pr1356.ps1` (диагностические, не коммитить).
    Периодическая автоматическая проверка статуса PR НЕ нужна (явное решение
    владельца, 2026-12-27).
-4. Следующая версия 0.7.0 — работа по `docs/BACKLOG.md`: P0-пункты (шрифт,
+5. Следующая версия 0.7.0 — работа по `docs/BACKLOG.md`: P0-пункты (шрифт,
    масштаб, кнопки) и далее P1 в порядке приоритета.
 
 ## Полезные команды

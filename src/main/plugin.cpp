@@ -1,15 +1,21 @@
 #include "main/plugin.h"
 
 #include <windows.h>
+#include <commdlg.h>
 
 #include <cstring>
+#include <cwchar>
+#include <iterator>
 #include <string>
 
 #include "Notepad_plus_msgs.h"
 #include "Scintilla.h"
 #include "npp/npp_plugin_api.h"
+#include "edit/paste_command.h"
+#include "edit/table_command.h"
 #include "highlight/editor_highlight.h"
 #include "render/content_pipeline.h"
+#include "render/export_html.h"
 #include "render/preview_panel.h"
 #include "settings/settings_store.h"
 #include "utils/log.h"
@@ -19,8 +25,10 @@ namespace mn::main {
 namespace {
 
 // [0] Toggle Preview (Ctrl+Alt+P), [1] sep, [2] Enable for Current File (Ctrl+Alt+M),
-// [3] Synchronize Scrolling, [4] sep, [5] About.
-constexpr int kFuncCount = 6;
+// [3] Synchronize Scrolling, [4] Paste as Markdown, [5] Auto-show Preview,
+// [6] Format Table, [7] Export HTML..., [8] Print..., [9] Heading Folding,
+// [10] sep, [11] About.
+constexpr int kFuncCount = 12;
 FuncItem g_funcItems[kFuncCount]{};
 ShortcutKey g_togglePreviewShortcut{true, true, false, 'P'}; // Ctrl+Alt+P
 ShortcutKey g_enableShortcut{true, true, false, 'M'};        // Ctrl+Alt+M
@@ -28,6 +36,20 @@ ShortcutKey g_enableShortcut{true, true, false, 'M'};        // Ctrl+Alt+M
 constexpr int kTogglePreviewIndex = 0;
 constexpr int kEnableIndex = 2;
 constexpr int kScrollSyncIndex = 3;
+constexpr int kPasteAsMarkdownIndex = 4;
+constexpr int kAutoShowPreviewIndex = 5;
+// MDN: backlog P1.8 — GFM table reformat command, inserted after Auto-show
+// Preview and before the closing separator so existing indices 0..5 are not
+// renumbered (other agents add items in the same menu concurrently).
+constexpr int kFormatTableIndex = 6;
+// MDN: backlog P1.4 — export/print appended after Format Table so the existing
+// indices 0..6 (owned by concurrent work on the same menu) are not renumbered.
+constexpr int kExportHtmlIndex = 7;
+constexpr int kPrintIndex = 8;
+// MDN: backlog P1.2 — heading-based folding toggle, appended after Print so the
+// existing indices 0..8 are not renumbered; the closing separator and About
+// shift by one (kHeadingFoldingIndex + 1 / + 2).
+constexpr int kHeadingFoldingIndex = 9;
 
 // MDN: set to true in NPPN_READY. Notepad++ itself calls our toggle command
 // BEFORE NPPN_READY when config.xml has PluginDlg isVisible="yes" (it
@@ -55,6 +77,38 @@ void updateScrollSyncMenuCheck() {
                  settings::current().scrollSyncEnabled ? TRUE : FALSE);
 }
 
+void updateAutoShowMenuCheck() {
+    npp::nppSend(NPPM_SETMENUITEMCHECK,
+                 funcItems()[kAutoShowPreviewIndex]._cmdID,
+                 settings::current().autoShowPreview ? TRUE : FALSE);
+}
+
+void updateHeadingFoldingMenuCheck() {
+    npp::nppSend(NPPM_SETMENUITEMCHECK,
+                 funcItems()[kHeadingFoldingIndex]._cmdID,
+                 settings::current().headingFoldingEnabled ? TRUE : FALSE);
+}
+
+// MDN: backlog P1.3 — auto-show preview. Pure policy lives in
+// settings::shouldAutoShow(); this wrapper adds the NPPN_READY guard and the
+// side effects. Non-Markdown buffers never open the panel; leaving Markdown
+// does not hide an open panel.
+bool autoShowPreviewForActiveBuffer() {
+    if (!g_ready) {
+        return false;
+    }
+    if (!settings::shouldAutoShow(npp::isMarkdownBuffer(),
+                                  settings::current().autoShowPreview,
+                                  render::isPanelVisible())) {
+        return false;
+    }
+    render::showPanel(true);
+    npp::nppSend(NPPM_SETMENUITEMCHECK, funcItems()[kTogglePreviewIndex]._cmdID,
+                 render::isPanelVisible() ? TRUE : FALSE);
+    utils::Log::info("auto-show preview: panel shown for markdown buffer");
+    return true;
+}
+
 } // namespace
 
 // Public helpers used by beNotified below (kept out of the anonymous
@@ -66,6 +120,12 @@ bool featureActiveForActiveBufferPublic() {
 void updateMenuChecksPublic() {
     updateEnableMenuCheck();
     updateScrollSyncMenuCheck();
+    updateAutoShowMenuCheck();
+    updateHeadingFoldingMenuCheck();
+}
+
+bool autoShowPreviewForActiveBufferPublic() {
+    return autoShowPreviewForActiveBuffer();
 }
 
 // MDN: flips the host-restore guard — beNotified is outside this namespace
@@ -94,12 +154,42 @@ void fillFuncItems() {
     wcscpy_s(g_funcItems[3]._itemName, L"Synchronize Scrolling");
     g_funcItems[3]._pFunc = cmdToggleScrollSync;
 
-    // [4] separator
-    g_funcItems[4]._pFunc = nullptr;
+    // [4] Paste as Markdown — clipboard HTML (CF_HTML) converted to Markdown
+    // and inserted in place of the selection/caret (backlog P1.9). The native
+    // Notepad++ paste is untouched; this is a separate command.
+    wcscpy_s(g_funcItems[kPasteAsMarkdownIndex]._itemName, L"Paste as Markdown");
+    g_funcItems[kPasteAsMarkdownIndex]._pFunc = cmdPasteAsMarkdown;
 
-    // [5] About
-    wcscpy_s(g_funcItems[5]._itemName, L"About");
-    g_funcItems[5]._pFunc = cmdAbout;
+    // [5] Auto-show Preview — open the panel when a Markdown buffer is
+    // activated (backlog P1.3; persisted in INI, default off).
+    wcscpy_s(g_funcItems[kAutoShowPreviewIndex]._itemName, L"Auto-show Preview");
+    g_funcItems[kAutoShowPreviewIndex]._pFunc = cmdToggleAutoShowPreview;
+
+    // [6] Format Table — reformat the GFM table under the caret/selection start
+    // (backlog P1.8; no-op outside a table or outside Markdown buffers).
+    wcscpy_s(g_funcItems[kFormatTableIndex]._itemName, L"Format Table");
+    g_funcItems[kFormatTableIndex]._pFunc = cmdFormatTable;
+
+    // [7] Export HTML... — render the active buffer to a standalone HTML file
+    // (backlog P1.4; Works for any buffer, the preview renders everything).
+    wcscpy_s(g_funcItems[kExportHtmlIndex]._itemName, L"Export HTML...");
+    g_funcItems[kExportHtmlIndex]._pFunc = cmdExportHtml;
+
+    // [8] Print... — system print dialog for the current render (backlog P1.4).
+    wcscpy_s(g_funcItems[kPrintIndex]._itemName, L"Print...");
+    g_funcItems[kPrintIndex]._pFunc = cmdPrint;
+
+    // [9] Heading Folding — heading-based code folding toggle (backlog P1.2;
+    // persisted in INI, default on). The checkmark reflects the setting.
+    wcscpy_s(g_funcItems[kHeadingFoldingIndex]._itemName, L"Heading Folding");
+    g_funcItems[kHeadingFoldingIndex]._pFunc = cmdToggleHeadingFolding;
+
+    // [10] separator
+    g_funcItems[kHeadingFoldingIndex + 1]._pFunc = nullptr;
+
+    // [11] About
+    wcscpy_s(g_funcItems[kHeadingFoldingIndex + 2]._itemName, L"About");
+    g_funcItems[kHeadingFoldingIndex + 2]._pFunc = cmdAbout;
 }
 
 void cmdTogglePreview() {
@@ -180,6 +270,126 @@ void cmdToggleScrollSync() {
                          (settings::current().scrollSyncEnabled ? "enabled" : "disabled"));
     } catch (...) {
         utils::Log::error("cmdToggleScrollSync: exception swallowed");
+    }
+}
+
+void cmdToggleAutoShowPreview() {
+    try {
+        settings::currentMutable().autoShowPreview =
+            !settings::currentMutable().autoShowPreview;
+        settings::save();
+        updateAutoShowMenuCheck();
+        utils::Log::info(std::string("auto-show preview ") +
+                         (settings::current().autoShowPreview ? "enabled" : "disabled"));
+    } catch (...) {
+        utils::Log::error("cmdToggleAutoShowPreview: exception swallowed");
+    }
+}
+
+void cmdToggleHeadingFolding() {
+    try {
+        settings::currentMutable().headingFoldingEnabled =
+            !settings::currentMutable().headingFoldingEnabled;
+        settings::save();
+        updateHeadingFoldingMenuCheck();
+        utils::Log::info(std::string("heading folding ") +
+                         (settings::current().headingFoldingEnabled ? "enabled" : "disabled"));
+        // Restyle the active buffer so the fold levels / margin change takes
+        // effect immediately. Same gate as every other restyle call site: the
+        // restyle (and folding) only applies to a buffer highlighted by us.
+        if (featureActiveForActiveBuffer()) {
+            highlight::restyleDocument();
+        }
+    } catch (...) {
+        utils::Log::error("cmdToggleHeadingFolding: exception swallowed");
+    }
+}
+
+void cmdPasteAsMarkdown() {
+    // Clipboard + Scintilla integration lives in edit/paste_command.cpp; the
+    // command is gated to Markdown buffers and runs in one undo action there.
+    try {
+        edit::cmdPasteAsMarkdown();
+    } catch (...) {
+        utils::Log::error("cmdPasteAsMarkdown: exception swallowed");
+    }
+}
+
+void cmdFormatTable() {
+    // GFM table reformatting (backlog P1.8). Scintilla integration lives in
+    // edit/table_command.cpp; pure logic in edit/table_format.cpp.
+    try {
+        edit::cmdFormatTable();
+    } catch (...) {
+        utils::Log::error("cmdFormatTable: exception swallowed");
+    }
+}
+
+void cmdExportHtml() {
+    // MDN: backlog P1.4 — render the active buffer to a standalone HTML file.
+    // The render lives in WebView2, so make sure the preview panel exists even
+    // when the user never opened it (hidden panel is fine; the preview renders
+    // every buffer).
+    try {
+        if (!render::createPanel()) {
+            utils::Log::error("export: cannot create the preview panel");
+            return;
+        }
+        // Default name: the buffer path with its extension replaced by .html;
+        // an unsaved buffer yields "Untitled.html" (the dialog picks the
+        // current directory). defaultExportName returns the full path for a
+        // saved buffer, keeping the buffer's directory.
+        const std::wstring defaultName = render::defaultExportName(npp::currentFilePath());
+        wchar_t fileBuffer[1024]{};
+        wcsncpy_s(fileBuffer, defaultName.c_str(), _TRUNCATE);
+        OPENFILENAMEW ofn{};
+        ofn.lStructSize = sizeof(ofn);
+        ofn.hwndOwner = npp::g_nppData._nppHandle;
+        ofn.lpstrFilter = L"HTML files (*.html)\0*.html\0All files (*.*)\0*.*\0";
+        ofn.nFilterIndex = 1;
+        ofn.lpstrFile = fileBuffer;
+        ofn.nMaxFile = static_cast<DWORD>(std::size(fileBuffer));
+        ofn.lpstrDefExt = L"html";
+        ofn.Flags = OFN_OVERWRITEPROMPT | OFN_PATHMUSTEXIST | OFN_HIDEREADONLY;
+        if (GetSaveFileNameW(&ofn) == FALSE) {
+            utils::Log::info("export: save dialog cancelled");
+            return;
+        }
+        const std::wstring savePath = fileBuffer;
+        utils::Log::info("export: selected " + utils::wideToUtf8(savePath));
+        // MDN: render the latest buffer text first: the C++ 10 ms debounce may
+        // still be pending, and the preview pauses >2 MB documents until an
+        // on-demand render — export must always capture the current content.
+        render::contentPipelineRenderOnDemand();
+        if (!render::requestHtmlExport(savePath)) {
+            utils::Log::warn("export: preview is not ready; nothing exported");
+            MessageBoxW(npp::g_nppData._nppHandle,
+                        L"The preview is not available yet. Try again in a moment.",
+                        L"MarkdownNative", MB_OK | MB_ICONINFORMATION);
+        }
+    } catch (...) {
+        utils::Log::error("cmdExportHtml: exception swallowed");
+    }
+}
+
+void cmdPrint() {
+    // MDN: backlog P1.4 — system print dialog for the current render.
+    try {
+        if (!render::createPanel()) {
+            utils::Log::error("print: cannot create the preview panel");
+            return;
+        }
+        // MDN: same as export — make sure the current buffer text is rendered
+        // before the dialog opens.
+        render::contentPipelineRenderOnDemand();
+        if (!render::printPreview()) {
+            utils::Log::warn("print: preview is not ready; dialog not shown");
+            MessageBoxW(npp::g_nppData._nppHandle,
+                        L"The preview is not available yet. Try again in a moment.",
+                        L"MarkdownNative", MB_OK | MB_ICONINFORMATION);
+        }
+    } catch (...) {
+        utils::Log::error("cmdPrint: exception swallowed");
     }
 }
 
@@ -284,6 +494,11 @@ extern "C" __declspec(dllexport) void beNotified(SCNotification* notify) {
             if (mn::render::panelRestoredByHost()) {
                 mn::render::adoptRestoredPanel();
             }
+            // MDN: backlog P1.3 — a Markdown file opened from the command
+            // line activated BEFORE NPPN_READY, so its BUFFERACTIVATED
+            // auto-show was skipped by the g_ready guard. Apply the same
+            // check now that settings are loaded and the panel may register.
+            mn::main::autoShowPreviewForActiveBufferPublic();
             mn::npp::nppSend(NPPM_SETMENUITEMCHECK,
                              mn::main::funcItems()[mn::main::togglePreviewFuncIndex()]._cmdID,
                              mn::render::isPanelVisible() ? TRUE : FALSE);
@@ -309,6 +524,11 @@ extern "C" __declspec(dllexport) void beNotified(SCNotification* notify) {
                     mn::main::funcItems()[mn::main::togglePreviewFuncIndex()]._cmdID,
                     TRUE);
             }
+            // MDN: backlog P1.3 — auto-show the preview when a Markdown
+            // buffer becomes active (tab switch or file open) and the
+            // setting is on. Non-Markdown buffers never open the panel, and
+            // leaving Markdown does not hide one that is already open.
+            mn::main::autoShowPreviewForActiveBufferPublic();
             // MDN: new document in focus — push it instantly. The preview
             // renders EVERY buffer (non-markdown files render
             // as-is through the markdown pipeline — no placeholders).
@@ -330,9 +550,14 @@ extern "C" __declspec(dllexport) void beNotified(SCNotification* notify) {
             mn::highlight::refreshPalette();
             break;
         case NPPN_LANGCHANGED:
-            if (mn::main::featureActiveForActiveBufferPublic()) {
-                mn::highlight::restyleDocument();
-            }
+            // MDN: audit fix — the language can change AWAY from Markdown
+            // (user picks "Normal Text"): highlighting must then be RELEASED,
+            // not only applied. setHighlightEnabled(false) releases the styled
+            // control (restores the host lexer); the old code only restyled
+            // when the feature stayed active, so stale markdown styles
+            // survived on a buffer that is no longer Markdown.
+            mn::highlight::setHighlightEnabled(
+                mn::main::featureActiveForActiveBufferPublic());
             mn::main::updateMenuChecksPublic();
             break;
         case NPPN_GLOBALMODIFIED:
@@ -347,11 +572,29 @@ extern "C" __declspec(dllexport) void beNotified(SCNotification* notify) {
         case NPPN_FILESAVED:
             // MDN: documents above kLargeFileLimitBytes render
             // on demand (Ctrl+S / button); saving is the on-demand trigger.
-            mn::render::contentPipelineRenderOnDemand();
+            // MDN: audit fix (gate) — the render used to fire for EVERY
+            // saved buffer (any language, any size). The on-demand path only
+            // exists for LARGE MARKDOWN documents: small ones are already
+            // live-rendered, and a .txt/.cpp save pushed its whole text
+            // through the JSON pipeline for nothing.
+            if (mn::main::featureActiveForActiveBufferPublic()) {
+                mn::render::contentPipelineRenderOnDemand();
+            }
             break;
         case SCN_MODIFIED:
             // MDN: editor content changed (SCN_MODIFIED arrives after
             // NPPM_ADDSCNMODIFIEDFLAGS registration).
+            // MDN: audit fix — in a split view the notification is forwarded
+            // for BOTH views; only the ACTIVE one holds the buffer the user
+            // edits (and pushTextToPreview reads the active view). Editing in
+            // one pane used to pick up the other pane's idle view as the
+            // "changed" one, restyling/rendering the wrong document.
+            // (hwndFrom is void* in our vendored Scintilla.h — compare the
+            // pointer values, no cast needed for inequality.)
+            if (notify->nmhdr.hwndFrom != nullptr &&
+                notify->nmhdr.hwndFrom != mn::npp::activeScintilla()) {
+                break;
+            }
             if ((notify->modificationType & (SC_MOD_INSERTTEXT | SC_MOD_DELETETEXT)) != 0) {
                 mn::render::contentPipelineOnEditorChanged();
                 // M5: restyle after each edit — cheap single-pass scanner

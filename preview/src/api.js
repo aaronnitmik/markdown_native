@@ -68,7 +68,17 @@ export const coreMessages = {
 };
 
 // MDN: message validation — reject anything with a mismatched version.
+// Accepts BOTH shapes: an already-parsed object (PostWebMessageAsJson) and a
+// raw JSON string (PostWebMessageAsString — the transport the host uses;
+// see webview2_controller.cpp for why AsJson never delivered in the wild).
 export function decodeHostMessage(data) {
+  if (typeof data === 'string') {
+    try {
+      data = JSON.parse(data);
+    } catch {
+      return null;
+    }
+  }
   if (!data || data.v !== PROTOCOL_VERSION || typeof data.type !== 'string') {
     return null;
   }

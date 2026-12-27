@@ -35,4 +35,20 @@ void applyDarkMode(bool dark);
 // Called on NPPN_SHUTDOWN: destroy the panel and release everything.
 void destroyPanel();
 
+// MDN: backlog P1.4 — standalone HTML export. Asks the preview core to build
+// the export document and write it to savePath (the path the user chose in
+// the save dialog). The render lives in WebView2, so the panel must have been
+// created (hidden is fine). Returns false when WebView2 is unavailable; true
+// when the request was sent or deferred until the page finishes loading.
+bool requestHtmlExport(const std::wstring& savePath);
+
+// MDN: backlog P1.4 — opens the system print dialog for the current render
+// (ICoreWebView2_16::ShowPrintUI / SYSTEM). Returns false when the preview is
+// not ready or the runtime predates the API.
+bool printPreview();
+
+// MDN: called from contentPipelineOnPageReady once the host page booted and
+// the pending setContent was flushed; sends a deferred export request.
+void previewPanelOnPageReady();
+
 } // namespace mn::render

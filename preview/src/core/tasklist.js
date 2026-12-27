@@ -42,6 +42,23 @@ export function applyTasklist(md) {
           // that the DOM pass converts. StackEdit replaced the whole token.
           paragraphOpen.mdnTaskChecked = match[1] !== ' ';
           paragraphOpen.mdnTask = true;
+          // MDN: M4 taskToggle — markdown-it tokens carry no source byte
+          // offsets, so the checkbox only records its ORDINAL within this
+          // section render. On click, main.js re-scans the section text for
+          // the Nth task marker and computes the real byte offset (the
+          // env-scoped counter resets on every renderSection call).
+          // MDN: bugfix — the counter used to reference a bare `env`, but a
+          // markdown-it core rule only receives `state` (the render env is
+          // state.env), so rendering ANY task-list document threw
+          // "env is not defined" and the preview went permanently silent.
+          // Live-debug finding; golden tests never rendered a task-list
+          // section, so ctest stayed green. renderSection creates the env
+          // fresh per section, keeping ordinals 1:1 with that section's
+          // markers.
+          if (!state.env) state.env = {};
+          if (!state.env.mdnTaskOrdinal) state.env.mdnTaskOrdinal = 0;
+          paragraphOpen.mdnTaskIndex = state.env.mdnTaskOrdinal;
+          state.env.mdnTaskOrdinal += 1;
         }
       }
     }
@@ -54,8 +71,13 @@ export function applyTasklist(md) {
     if (token.mdnTask) {
       const checked = token.mdnTaskChecked ? ' checked' : '';
       const disabled = options.mdnExport ? ' disabled' : '';
+      // MDN: data-mdn-task-index = ordinal of this checkbox within its
+      // section; data-mdn-task-marked = "1" when the source says [x].
+      // main.js maps the ordinal back to a byte offset on click.
+      const index = Number(token.mdnTaskIndex || 0);
+      const marked = token.mdnTaskChecked ? '1' : '0';
       // MDN: <p> → checkbox + content, matching StackEdit's output shape
-      return `<p class="mdn-task"><input type="checkbox"${checked}${disabled}>`;
+      return `<p class="mdn-task"><input type="checkbox"${checked}${disabled} data-mdn-task-index="${index}" data-mdn-task-marked="${marked}">`;
     }
     if (defaultParagraphOpen) {
       return defaultParagraphOpen(tokens, idx, options, env, self);

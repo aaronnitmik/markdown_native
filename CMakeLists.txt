@@ -69,17 +69,29 @@ add_library(MarkdownNative SHARED
     src/npp/npp_plugin_api.cpp
     src/npp/doc_manager.cpp
     src/render/content_pipeline.cpp
+    src/render/export_html.cpp
+    src/render/external_launch.cpp
+    src/render/link_click.cpp
     src/render/preview_panel.cpp
     src/render/scroll_sync.cpp
+    src/render/task_toggle.cpp
+    src/render/task_toggle_command.cpp
     src/render/webview2_controller.cpp
     src/render/webview2_loader.cpp
     src/settings/settings_store.cpp
     src/highlight/editor_highlight.cpp
+    src/highlight/fold_controller.cpp
     src/highlight/markdown_styler.cpp
+    src/edit/html_to_markdown.cpp
+    src/edit/paste_command.cpp
+    src/edit/table_command.cpp
+    src/edit/table_format.cpp
     src/utils/str.cpp
     src/utils/log.cpp
     src/utils/debounce.cpp
-    src/markdown/section_split.cpp)
+    src/utils/url_safety.cpp
+    src/markdown/section_split.cpp
+    src/markdown/heading_folding.cpp)
 
 set_target_properties(MarkdownNative PROPERTIES
     OUTPUT_NAME ${MDN_PLUGIN_OUTPUT_NAME}
@@ -96,6 +108,11 @@ target_compile_definitions(MarkdownNative PRIVATE MDN_EXPORTS)
 target_include_directories(MarkdownNative PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/src
     ${MDN_NPP_INCLUDE_DIR})
+
+# MDN: backlog P1.10 — ShellExecuteW for http/https link clicks and blocked
+# external navigations lives in shell32 (CMake links it by default on Windows;
+# spelled out explicitly because the security gate depends on it).
+target_link_libraries(MarkdownNative PRIVATE shell32)
 
 if(MDN_WEBVIEW2_INCLUDE_DIR)
     target_include_directories(MarkdownNative PRIVATE ${MDN_WEBVIEW2_INCLUDE_DIR})
@@ -158,9 +175,16 @@ add_library(mdn_core STATIC
     src/utils/str.cpp
     src/utils/log.cpp
     src/utils/debounce.cpp
+    src/utils/url_safety.cpp
     src/markdown/section_split.cpp
+    src/markdown/heading_folding.cpp
     src/settings/settings_store.cpp
-    src/highlight/markdown_styler.cpp)
+    src/highlight/markdown_styler.cpp
+    src/edit/html_to_markdown.cpp
+    src/edit/table_format.cpp
+    src/render/export_html.cpp
+    src/render/link_click.cpp
+    src/render/task_toggle.cpp)
 target_include_directories(mdn_core PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/src)
 target_compile_options(mdn_core PRIVATE $<$<CXX_COMPILER_ID:MSVC>:/W4 /permissive- /utf-8>)
 # MDN: settings_store.cpp uses Win32 profile APIs — link nothing extra, but it
@@ -238,7 +262,14 @@ if(MDN_BUILD_TESTS)
         tests/cpp/test_str.cpp
         tests/cpp/test_sections.cpp
         tests/cpp/test_debounce.cpp
-        tests/cpp/test_markdown_styler.cpp)
+        tests/cpp/test_markdown_styler.cpp
+        tests/cpp/test_html_to_markdown.cpp
+        tests/cpp/test_auto_show.cpp
+        tests/cpp/test_table_format.cpp
+        tests/cpp/test_link_safety.cpp
+        tests/cpp/test_task_toggle.cpp
+        tests/cpp/test_export_html.cpp
+        tests/cpp/test_markdown_folding.cpp)
     target_link_libraries(mdn_tests PRIVATE mdn_core gtest_main)
     target_compile_options(mdn_tests PRIVATE $<$<CXX_COMPILER_ID:MSVC>:/W4 /permissive- /utf-8>)
     target_compile_definitions(mdn_tests PRIVATE MDN_TESTING)
@@ -259,6 +290,24 @@ if(MDN_BUILD_TESTS)
             WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}/preview)
         add_test(NAME preview_golden_js
             COMMAND ${MDN_NODE_EXE} test/golden.test.js
+            WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}/preview)
+        add_test(NAME preview_export_js
+            COMMAND ${MDN_NODE_EXE} test/export_document.test.js
+            WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}/preview)
+        add_test(NAME preview_scroll_sync_js
+            COMMAND ${MDN_NODE_EXE} test/scroll_sync.test.js
+            WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}/preview)
+        # MDN: backlog P1.10 — link policy + sanitizer URL allowlist.
+        add_test(NAME preview_url_safety_js
+            COMMAND ${MDN_NODE_EXE} test/url_safety.test.js
+            WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}/preview)
+        # MDN: audit fix — DOM-level sanitizer tests (unwrap XSS regression).
+        add_test(NAME preview_sanitizer_dom_js
+            COMMAND ${MDN_NODE_EXE} test/sanitizer_dom.test.js
+            WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}/preview)
+        # MDN: M4 taskToggle — checkbox ordinal → UTF-8 byte offset mapping.
+        add_test(NAME preview_task_toggle_js
+            COMMAND ${MDN_NODE_EXE} test/task_toggle.test.js
             WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}/preview)
     endif()
 endif()

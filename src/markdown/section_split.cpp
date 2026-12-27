@@ -99,25 +99,23 @@ std::vector<Line> splitLines(std::string_view text) {
 
 } // namespace
 
-std::vector<Section> splitSections(std::string_view text) {
-    std::vector<Section> sections;
+int countLines(std::string_view text) {
+    // Scintilla's rule: '\n' separates lines; an empty document still has one
+    // (empty) line and a trailing newline starts another line.
+    return static_cast<int>(std::count(text.begin(), text.end(), '\n')) + 1;
+}
+
+std::vector<Heading> findHeadings(std::string_view text) {
+    std::vector<Heading> headings;
     const auto lines = splitLines(text);
 
     bool inFence = false;
     char fenceCh = 0;
     int fenceLen = 0;
 
-    int64_t sectionStart = 0;
-    int sectionStartLine = 0;
     bool prevNonBlank = false;
     int64_t prevOffset = 0;
     int prevNumber = 0;
-
-    auto closeSection = [&](int64_t endOffset, int endLine) {
-        if (endOffset > sectionStart) {
-            sections.push_back({sectionStart, endOffset, sectionStartLine, endLine});
-        }
-    };
 
     for (const Line& line : lines) {
         if (inFence) {
@@ -140,19 +138,20 @@ std::vector<Section> splitSections(std::string_view text) {
         }
 
         if (isAtxHeading(line.text)) {
-            closeSection(line.offset, line.number);
-            sectionStart = line.offset;
-            sectionStartLine = line.number;
+            int level = 0;
+            while (level < static_cast<int>(line.text.size()) && line.text[static_cast<size_t>(level)] == '#') {
+                ++level;
+            }
+            headings.push_back({line.number, level, line.offset});
             prevNonBlank = false;
             continue;
         }
 
         // Setext heading: '='/'-' underline following a non-blank paragraph line.
-        // The heading (and thus the section boundary) starts on the PREVIOUS line.
+        // The heading starts on the PREVIOUS line.
         if (prevNonBlank && (isSetextUnderline(line.text, '=') || isSetextUnderline(line.text, '-'))) {
-            closeSection(prevOffset, prevNumber);
-            sectionStart = prevOffset;
-            sectionStartLine = prevNumber;
+            const int level = isSetextUnderline(line.text, '=') ? 1 : 2;
+            headings.push_back({prevNumber, level, prevOffset});
             prevNonBlank = false;
             continue;
         }
@@ -161,8 +160,27 @@ std::vector<Section> splitSections(std::string_view text) {
         prevOffset = line.offset;
         prevNumber = line.number;
     }
+    return headings;
+}
 
-    closeSection(static_cast<int64_t>(text.size()), static_cast<int>(lines.size()));
+std::vector<Section> splitSections(std::string_view text) {
+    std::vector<Section> sections;
+    const auto lines = splitLines(text);
+    const std::vector<Heading> headings = findHeadings(text);
+
+    int64_t sectionStart = 0;
+    int sectionStartLine = 0;
+    for (const Heading& h : headings) {
+        if (h.offset > sectionStart) {
+            sections.push_back({sectionStart, h.offset, sectionStartLine, h.line});
+        }
+        sectionStart = h.offset;
+        sectionStartLine = h.line;
+    }
+    if (static_cast<int64_t>(text.size()) > sectionStart) {
+        sections.push_back({sectionStart, static_cast<int64_t>(text.size()), sectionStartLine,
+                            static_cast<int>(lines.size())});
+    }
     return sections;
 }
 

@@ -89,3 +89,34 @@
   по имени через `NPPM_CREATELEXER` (не по сохранённому указателю).
 - Уходя от container-режима: если позже N++/Scintilla поменяет стиль-модель,
   подсветка мигрирует на новый механизм новым ADR.
+
+## rev.3 (2026-12-27): расширенные слоты
+
+Решение и механизм (container-стилизация, `SCI_STARTSTYLING`/`SCI_SETSTYLING`)
+не меняются; таблица слотов расширена с 0–7 до 0–10 для подсветки
+strikethrough, inline-кода, info-строки fence, GFM-таблиц и autolink
+(backlog P1.1, жалобы N++ #10693, #17861, #12201, #8454).
+
+| Слот | Константа | Назначение | Презентация |
+|---|---|---|---|
+| 8 | `kStyleStrikethrough` | текст внутри `~~…~~` | цвет emphasis + индикатор `INDIC_STRIKE` |
+| 9 | `kStyleCodeInline` | инлайн-код в бэктиках | Consolas, цвет кода, БЕЗ фона (в отличие от блока) |
+| 10 | `kStyleFenceInfo` | имя языка после маркера fence (```` ```js ````) | серый цвет, базовый кегль |
+
+Зачёркивание: `SCI_STYLESETSTRIKE` в вендоренном `third_party/npp/Scintilla.h`
+отсутствует, поэтому используется встроенный индикатор Scintilla
+`INDIC_STRIKE` (4). Номер индикатора резервируется у Notepad++ через
+`NPPM_ALLOCATEINDICATOR` (1 id, один раз при первом `applyPalette`), чтобы не
+конфликтовать с хостом и другими плагинами. В `applyPalette` задаются
+`SCI_INDICSETSTYLE(INDIC_STRIKE)` и `SCI_INDICSETFORE` (цвет emphasis);
+в `restyleDocument` диапазоны kStyleStrikethrough перекрашиваются
+`SCI_SETINDICATORCURRENT` + `SCI_INDICATORCLEARRANGE` (старые) +
+`SCI_INDICATORFILLRANGE` (новые); при снятии стилизации —
+`SCI_INDICATORCLEARRANGE`. Если `NPPM_ALLOCATEINDICATOR` недоступен, слот 8
+всё равно красится цветом emphasis (без зачёркивания), в лог пишется ошибка.
+
+Новые распознавания в однопроходном сканере (`markdown_styler.cpp`):
+парные `~~…~~`; fence info-строка; GFM-таблица (строка-разделитель только из
+`:` `-` `|` пробелов с ≥1 `|` и ≥1 `-`; строка над ней — заголовок, красится
+`kStyleStrong` целиком без инлайн-разметки; данные — обычным inline-проходом);
+bare-URL `http://`/`https://` до пробела/`<`/`>`/конца строки.

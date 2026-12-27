@@ -25,6 +25,12 @@ void postJsonToPreview(const std::string& json);
 // True when the WebView2 core is created and can receive messages.
 bool isWebview2Ready();
 
+// MDN: backlog P1.4 — opens the native Windows print dialog for the page
+// (ICoreWebView2_16::ShowPrintUI with COREWEBVIEW2_PRINT_DIALOG_KIND_SYSTEM).
+// Returns false when WebView2 is not ready or the runtime predates the API
+// (ICoreWebView2_16 requires WebView2 Runtime 1.0.1518+ / SDK 1.0.1466+).
+bool showPrintUI();
+
 // MDN: callback fired once the host page finished loading (the JS core is
 // booted and listening). Set before initWebview2; the C++ side flushes its
 // pending setContent after this.

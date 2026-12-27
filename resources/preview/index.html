@@ -5,6 +5,12 @@
 <html lang="en" data-theme="light">
 <head>
 <meta charset="utf-8">
+<!-- MDN: backlog P1.10 — defence in depth for the preview document: no
+     network, frames, objects, media or form submissions. Only the local
+     preview bundle, inline styles/scripts and local/data images are allowed.
+     The C++ WebResourceRequested lock is the primary enforcement; this CSP
+     also stops the browser from even attempting an external load. -->
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; img-src file: data:; font-src file: data:; connect-src 'none'; frame-src 'none'; child-src 'none'; object-src 'none'; media-src 'none'; base-uri 'none'; form-action 'none'">
 <title>MarkdownNative Preview</title>
 <style>
   /* MDN: StackEdit design tokens: preview bg #f3f3f3/#252525,
@@ -46,6 +52,19 @@
     display: flex; align-items: center; padding: 0 12px; gap: 16px;
     white-space: nowrap; overflow: hidden;
   }
+  /* MDN: backlog P1.4 — printing (system print dialog) and print preview.
+     The fixed status bar and the dark token set must not leak onto paper:
+     force light tokens, hide the status bar, drop the preview width/padding,
+     and let code blocks wrap instead of scrolling horizontally. */
+  @media print {
+    :root, html[data-theme="dark"] { --bg: #fff; --fg: #000; --border: #bbb; }
+    html, body { background: #fff; color: #000; }
+    #mdn-status { display: none; }
+    #mdn-preview-content { max-width: none; padding: 0; }
+    .mdn-section pre { white-space: pre-wrap; overflow: visible; }
+    .mdn-section pre code { white-space: pre-wrap; }
+    .mdn-section a { color: inherit; text-decoration: underline; }
+  }
 </style>
 </head>
 <body>
@@ -55,33 +74,8 @@
   <span id="mdn-status-html">HTML</span>
 </div>
 <script src="mdn-preview.js"></script>
-<script>
-  // MDN: bridge for the core — chrome.webview in WebView2, console fallback
-  // for local debugging (file:// open in a normal browser).
-  const bridge = {
-    postMessage(json) {
-      if (window.chrome && chrome.webview) {
-        chrome.webview.postMessage(json);
-      } else {
-        console.log('[mdn-preview]', json);
-      }
-    },
-  };
-  // MDN: default theme light; the host sends setTheme via WebMessage after
-  // boot. prefers-color-scheme is respected when no message has arrived yet.
-  if (window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches) {
-    document.documentElement.dataset.theme = 'dark';
-  }
-  const api = window.mdnPreview.boot(document.getElementById('mdn-preview-content'), bridge, {
-    theme: document.documentElement.dataset.theme,
-  });
-  // MDN: status bar update hook (StackEdit StatusBar behavior).
-  window.mdnPreviewStatus = (mdText, htmlStats) => {
-    const md = document.getElementById('mdn-status-md');
-    const html = document.getElementById('mdn-status-html');
-    if (md && mdText) md.textContent = mdText;
-    if (html && htmlStats) html.textContent = htmlStats;
-  };
-</script>
+<!-- MDN: audit fix — bootstrap moved to boot.js: the CSP no longer allows
+     inline scripts, so the page carries NO inline script/style handlers. -->
+<script src="boot.js"></script>
 </body>
 </html>

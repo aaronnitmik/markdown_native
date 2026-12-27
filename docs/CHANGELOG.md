@@ -1,5 +1,28 @@
 # Changelog
 
+## Unreleased
+
+- Fixed: the preview went permanently silent on documents with task lists (checkbox lists). The markdown-it task-list core rule referenced a bare `env` variable that does not exist in a core rule (the render env is `state.env`), so rendering any task-list section threw `env is not defined` — no `sectionsChanged` was ever posted and the panel appeared dead while ctest stayed green (no golden case rendered a task list). Regression coverage: `preview/test/cases/tasklist.md` golden output for all four presets.
+- Changed: host→preview messages are sent with `PostWebMessageAsString` instead of `PostWebMessageAsJson`; `decodeHostMessage` now accepts both parsed objects and JSON strings. (In the live environment the AsJson variant never delivered to the page while page→host `postMessage` worked; string transport was verified end-to-end both ways.)
+- Added: render failures in the preview core are reported to the host (`renderError` message) and logged at ERROR level — a silent exception in the render pipeline no longer looks like a dead preview with no diagnostic trail.
+- Added: Auto-show Preview setting and menu toggle (backlog P1.3). When enabled, activating a Markdown buffer shows the preview panel if it is hidden; non-Markdown buffers never open the panel.
+- Added: strikethrough styling (indicator INDIC_STRIKE) for `~~text~~`.
+- Added: separate inline/block code styles (inline code is monospace without a background).
+- Added: fence info-string language style.
+- Added: GFM table header/separator styling.
+- Added: autolink styling for bare `http://` and `https://` URLs.
+- Added: Paste as Markdown command (clipboard HTML to Markdown).
+- Added: Format Table command for GFM tables (column alignment and padding).
+- Added: Export HTML command (backlog P1.4). Renders the active buffer to a standalone UTF-8 HTML file (inline CSS from the preview styles, task-list checkboxes disabled, no BOM, no external requests); the save dialog defaults to the buffer name with `.html`.
+- Added: Print command (system print dialog) for the current preview render (`ICoreWebView2_16::ShowPrintUI`, native Windows print dialog); the preview page has a print stylesheet for paper output.
+- Security: link clicks restricted to http/https; WebView2 navigation locked to internal document (backlog P1.10). Preview link clicks are routed through one C++ gate (`openExternalUrl`) that accepts only absolute `http://`/`https://` URLs with a non-empty host — `file:`, `shell:`, `ms-*:`, `javascript:`, `data:`, UNC, protocol-relative and relative URLs are ignored and logged. The WebView2 preview can only navigate to the internal `preview/index.html`; every other navigation, subframe navigation and resource request is cancelled (a blocked auto-load returns 403), `window.open`/`target=_blank` popups are cancelled (an http/https popup opened by a user click is handed to the system browser), external-scheme launches are cancelled, browser permissions are denied, and the host page carries a restrictive CSP. DevTools, default context menus, script dialogs and host objects are disabled. The HTML sanitizer now uses a per-attribute URL allowlist (href: fragments + http/https only; src: local preview-relative paths only), so raw HTML cannot start external requests or load local files outside the preview bundle.
+- Added: anchor links (`#heading`) inside the preview scroll smoothly (360 ms, `kAnchorScrollMs`) instead of navigating; click and middle-click on any other link in the preview never navigate the WebView.
+- Fixed: scroll sync ignores stale section layouts after a buffer switch. A buffer change now invalidates the previous buffer's section ranges until the matching `sectionsChanged` arrives, and a `sectionsChanged` from a buffer that is no longer active (or whose section count does not match the current document) is ignored. This stops the new buffer's editor from being scrolled through the previous buffer's geometry, and stops a stale preview scroll from moving the newly activated buffer's editor.
+- Changed: scroll math (section interpolation, clamping, target scroll position) extracted to `preview/src/core/scroll_math.js` and covered by `preview/test/scroll_sync.test.js` (12 tests, also run by ctest as `preview_scroll_sync_js`); the preview target `scrollTop` is now clamped explicitly to the maximum scroll position, and the anti-loop suppress timer no longer lets an earlier timer clear the flag during consecutive programmatic scrolls.
+- Fixed: saving a buffer re-rendered the preview for every file type and size (render-on-demand is now gated to Markdown buffers); the "large document paused" notice state resets on buffer switch; switching a buffer's language away from Markdown releases source highlighting instead of leaving stale styles; `file:///` URIs percent-encode the reserved set (`#`, `%`, `?`, backtick, brackets, braces, `^`) so paths with those characters load.
+- Internal: scroll sync uses instant `window.scrollTo` (no bezier animation); `kScrollAnimMs` is documented but unused (anchor clicks use `kAnchorScrollMs`, 360 ms). The 500 ms throttle for `skipAnimation` and the image-load re-measure are not implemented (tracked as residual gaps, not regressions).
+- Changed: disabled WebView2 browser accelerator keys (`put_AreBrowserAcceleratorKeysEnabled(FALSE)`) — native Notepad++ Find/Replace (Ctrl+F) is the only find mechanism, per AGENTS.md §3; the preview has no find bar of its own. README gains a "Finding text" section.
+
 ## 0.6.11 — 2026-12-23
 
 - Put the plugin DLL at the ZIP root for Notepad++ Plugins Admin. For manual installation, extract the archive into `plugins\MarkdownNative`.
