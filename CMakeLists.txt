@@ -244,7 +244,11 @@ if(MDN_BUILD_TESTS)
     target_compile_definitions(mdn_tests PRIVATE MDN_TESTING)
 
     include(GoogleTest)
-    gtest_discover_tests(mdn_tests)
+    # MDN: discover during ctest, not as a post-build step. A slow Windows
+    # runner can exceed GoogleTestAddTests' default 5-second discovery timeout.
+    gtest_discover_tests(mdn_tests
+        DISCOVERY_TIMEOUT 30
+        DISCOVERY_MODE PRE_TEST)
 
     # MDN: JS core tests (preview/test) in ctest when Node is available.
     # Run the two files directly (not `node --test`): the test-runner CLI

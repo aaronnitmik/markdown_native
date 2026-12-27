@@ -49,7 +49,9 @@ file(REMOVE "${zip}")
 execute_process(
     # Plugins Admin creates the plugin directory itself.
     COMMAND "${CMAKE_COMMAND}" -E tar cf "${zip}" --format=zip
-            MarkdownNative.dll WebView2Loader.dll preview README.md LICENSE docs
+            MarkdownNative.dll WebView2Loader.dll
+            preview/index.html preview/mdn-preview.js
+            README.md LICENSE docs/CHANGELOG.md
     WORKING_DIRECTORY "${stage}/MarkdownNative"
     RESULT_VARIABLE tar_result)
 if(NOT tar_result EQUAL 0)
@@ -61,6 +63,13 @@ execute_process(COMMAND "${CMAKE_COMMAND}" -E tar tf "${zip}"
     OUTPUT_VARIABLE entries COMMAND_ERROR_IS_FATAL ANY)
 string(REPLACE "\r" "" entries "${entries}")
 string(REPLACE "\n" ";" entries "${entries}")
+foreach(entry IN LISTS entries)
+    if(entry MATCHES "/$")
+        message(FATAL_ERROR
+            "Plugins Admin package must not contain explicit directory entries: "
+            "${entry}: ${zip}")
+    endif()
+endforeach()
 foreach(required IN ITEMS MarkdownNative.dll WebView2Loader.dll preview/index.html preview/mdn-preview.js)
     list(FIND entries "${required}" index)
     if(index EQUAL -1)
