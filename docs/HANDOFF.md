@@ -6,19 +6,9 @@
 
 ## Текущее состояние Git
 
-- Ветка: `main`.
-- Последний коммит: `17f73f2` —
-  `fix(packaging): ship MarkdownNative 0.6.11 with a Plugins Admin compatible ZIP`.
-- В рабочем дереве есть **незакоммиченные** изменения:
-  - `CMakeLists.txt`;
-  - `cmake/package.cmake`;
-  - `AGENTS.md` (в `.gitignore`, поэтому не отражается в `git status`) — добавлены
-    обязательная ссылка на этот журнал в начале и §21 «Передача состояния и
-    восстановление контекста».
-- `docs/HANDOFF.md` пока не закоммичен.
-- Временный диагностический файл `mdn-trace.txt` удалён и не должен попадать
-  в репозиторий.
-- Ни одно из рабочих изменений пока не закоммичено.
+- Ветка: `main`, запушен в origin (HEAD `83854f4`).
+- Незакоммиченных изменений нет (кроме `AGENTS.md` в `.gitignore` и
+  диагностических скриптов в `build/plugins-admin/`, не для коммита).
 
 ## Сделанные изменения в рабочем дереве
 
@@ -149,17 +139,27 @@ N++ перезапущен.
 
 ## Дальнейшие действия
 
-1. Закоммитить незакоммиченные изменения: `CMakeLists.txt` +
-   `cmake/package.cmake` (например, `fix(packaging): harden Plugins Admin
-   archive validation`) и документационный коммит `AGENTS.md` +
-   `docs/HANDOFF.md` (файл добавить в индекс — сейчас он в `.gitignore`?
-   проверить `git status`).
-2. При необходимости обновить `docs/CHANGELOG.md` (строка о полной GUI-
-   валидации Plugins Admin x64/x86 install+uninstall).
-3. Убрать диагностические артефакты из workspace перед коммитом
-   (`build/plugins-admin/**` не трекается — проверить).
-4. Релиз: загрузить ZIP на GitHub Releases по описанию в репозитории
-   `aaronnitmik/markdown_native` (URL уже в nppPluginList.json).
+1. ~~Закоммитить незакоммиченные изменения~~ — сделано:
+   - `8282d6f` `fix(packaging): harden Plugins Admin archive validation`
+   - `ca3db96` `docs: add handoff journal with 0.6.11 validation status`
+   - `83854f4` `docs: record Plugins Admin validation in 0.6.11 changelog`
+   - всё запушено в `origin/main`.
+2. ~~Загрузить ZIP в GitHub Releases~~ — сделано (2026-12-27):
+   - токен из Windows Credential Manager (учётка `jackofallbrakes` = `aaronnitmik`, owner-доступ);
+   - старые ассеты релиза v0.6.11 удалены, залиты свежие release-сборки:
+     x64 `583a97e5c117e2ce9157eaf8d416294911c1bc2399b88657805ba3a03f065d91`,
+     x86 `57c38504d942867978ce1fd6364de80d4ce89b83b58d8e3ea495f33ecadc0ae9`
+     (скачаны обратно с GitHub и сверены по SHA-256);
+   - форк `aaronnitmik/nppPluginList` (ветка `add-markdownnative`, PR
+     notepad-plus-plus/nppPluginList#1356) обновлён коммитом `d972725`
+     «Update MarkdownNative 0.6.11 package hashes» — id в `src/pl.x64.json` /
+     `src/pl.x86.json` теперь соответствуют залитым ассетам (бинарная замена
+     байтов, дифф ровно 1 строка на файл);
+   - в PR оставлен комментарий о причинах обновления хэшей:
+     https://github.com/notepad-plus-plus/nppPluginList/pull/1356#issuecomment-8118094138
+3. Ожидать ревью/мерж PR 1356 в upstream (notepad-plus-plus/nppPluginList).
+   Инструменты: `build/plugins-admin/mdn-live/update_release_assets.ps1`,
+   `patch_pl_hashes.py`, `check_pr1356.ps1` (диагностические, не коммитить).
 
 ## Полезные команды
 
