@@ -4,6 +4,8 @@
 
 - Put the plugin DLL at the ZIP root for Notepad++ Plugins Admin. For manual installation, extract the archive into `plugins\MarkdownNative`.
 - Check the DLLs and preview files in each ZIP before publishing.
+- Packaging now lists the exact files in the Plugins Admin ZIP and rejects any explicit directory entries (GUP cannot decompress archives that contain them).
+- Validated the full Plugins Admin flows live on Notepad++ 8.9.9.1 (x64 and x86): install and uninstall via GUP with SHA-256 verification, restart, and menu checks.
 
 ## 0.6.10 — 2026-12-23
 
