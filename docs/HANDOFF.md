@@ -6,11 +6,31 @@
 
 ## Текущее состояние Git
 
-- Ветка: `main`, HEAD `2fe11a0` (2026-12-28, запушен в origin).
-- Рабочее дерево: webview2_controller.cpp — AsJson восстановлен с HRESULT-
-  проверкой (см. «Загадка AsJson — РЕШЕНА»); HANDOFF.md — этот апдейт.
-- Диагностические скрипты в `build/plugins-admin/` — не для коммита
-  (в .gitignore).
+- Ветка: `main`, HEAD `2940a5d` (2026-12-28, запушен в origin).
+- Рабочее дерево: HANDOFF.md — этот апдейт.
+
+## Очистка orphaned/temp (2026-12-28 03:24)
+
+- **boot.js был orphaned** (коммит `2940a5d`, запушен): index.html грузит
+  его, но файл жил только в gitignored resources/preview/ — esbuild его
+  не генерит → чистый клон = сломанный бандл. Теперь tracked (whitelist в
+  .gitignore рядом с index.html), байты хеш-сверены с установленными
+  копиями в Program Files и .npp-portable.
+- Удалены: build/{asjson_probe,ci-probe-debug,paste-md2-probe,
+  review-069-1223} (106 МБ), vc140.pdb, crashdumps/ (2.8 ГБ дампов
+  GUP-исследования), build/plugins-admin/ (1.43 ГБ), acl-recovery/.
+- ctest 169/169 после очистки; build/ теперь 426 МБ (только пресеты).
+- Осознанно оставлены: AGENTS.md (локальный системный промт, отдельное
+  gitignore-правило), resources/preview/mdn-preview.js (генерится
+  esbuild), .npp-portable/ (тестовая установка).
+
+## Удалённые диагностические директории
+
+- `build/plugins-admin/` (1.43 ГБ: исходники N++, тесты PluginsAdmin,
+  repack-0.6.11) — удалён 2026-12-28 по решению владельца; gitignored,
+  пересоздаётся при необходимости повторных исследований.
+- `crashdumps/` (2.8 ГБ дампов GUP-исследования 26-27.12), `acl-recovery/`
+  (11 КБ) — удалены там же.
 
 ## Закрыто: «молчаливый превью» на task-документах (2026-12-28)
 
