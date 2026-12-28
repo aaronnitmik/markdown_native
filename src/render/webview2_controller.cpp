@@ -2,7 +2,6 @@
 // Creates the CoreWebView2Environment/Controller for the panel window,
 // navigates to the vendored host page and wires the JSON message protocol
 // via PostWebMessageAsJson / WebMessageReceived.
-//
 // MDN: built only when MDN_HAS_WEBVIEW2 is defined (vendored SDK headers).
 // The whole translation unit is a no-op without it: preview_panel.cpp guards
 // initWebview2() with the same macro and falls back to the static surface.
@@ -15,6 +14,7 @@
 #include <wrl/client.h>
 #include <wrl/event.h>
 
+#include <cstdio>
 #include <functional>
 #include <string>
 #include <string_view>
@@ -614,12 +614,28 @@ void resizeWebview2(int width, int height) {
 void postJsonToPreview(const std::string& json) {
     if (g_webview == nullptr) return;
     const std::wstring wide = utils::utf8ToWide(json);
-    // MDN: transport is the STRING variant — PostWebMessageAsJson never
-    // delivered to the page in the live environment (observed with the
-    // webmessage probe: page->host postMessage worked, host->page AsJson
-    // silently vanished). The JS side JSON.parse()s string payloads —
-    // see decodeHostMessage in preview/src/api.js.
-    g_webview->PostWebMessageAsString(wide.c_str());
+    // MDN: transport is PostWebMessageAsJson per the protocol spec (§12):
+    // event.data arrives as a parsed object. Investigated 2026-12-28: an
+    // earlier switch to PostWebMessageAsString was a false workaround — the
+    // "silent preview" was actually two unrelated bugs (the about:blank
+    // navigation race, fixed by the navigationId guard above, and the
+    // tasklist.js `env is not defined` render crash, fixed in preview/src/
+    // core/tasklist.js). An A/B probe on the live runtime confirmed AsJson
+    // delivers the exact setContent payload (S_OK + sectionsChanged), and
+    // the app log shows 235 successful AsJson renders on Dec 19-23
+    // including 58 KB documents. The JS receiver still accepts BOTH
+    // shapes (decodeHostMessage in preview/src/api.js).
+    // MDN: HRESULT check — AsJson parses the string as JSON and returns
+    // E_INVALIDARG for invalid JSON, delivering nothing. The old call
+    // ignored the HRESULT, so a broken payload would have vanished
+    // silently. Logging the failure makes that case diagnosable.
+    const HRESULT hr = g_webview->PostWebMessageAsJson(wide.c_str());
+    if (FAILED(hr)) {
+        char hex[16]{};
+        snprintf(hex, sizeof(hex), "0x%08lX", static_cast<unsigned long>(hr));
+        utils::Log::error(std::string("PostWebMessageAsJson failed hr=") + hex +
+                          " jsonLen=" + std::to_string(json.size()));
+    }
 }
 
 bool isWebview2Ready() {
