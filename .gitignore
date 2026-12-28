@@ -14,9 +14,11 @@ out/
 node_modules/
 
 # Generated preview bundle (esbuild);
-# the host page template is tracked, the built JS is not.
+# the host page template and the static boot script are tracked,
+# the built JS bundle is not.
 resources/preview/*
 !resources/preview/index.html
+!resources/preview/boot.js
 
 # Logs and local artifacts
 *.log
