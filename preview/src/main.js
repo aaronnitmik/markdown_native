@@ -61,6 +61,10 @@ const state = {
   // list (id → {startOffset, endOffset, text}) so a checkbox click can be
   // mapped back to a source byte offset.
   lastContent: null,
+  // MDN: Fix 5 (review-ergo-5 blocker 2) — the active showNotice element (null
+  // while a document render is on screen). state.sectionsState is reset and
+  // the container holds only this element until the next setContent.
+  noticeEl: null,
 };
 
 function applyTheme(theme) {
@@ -249,37 +253,18 @@ function scrollToAnchor(container, rawId) {
 }
 
 // MDN: M4 taskToggle — a checkbox click in the preview rewrites the source.
-// The checkbox carries its ordinal within the section (data-mdn-task-index)
-// and the state the source had at render time (data-mdn-task-marked). On
-// click we re-scan the section text for the Nth "[ ]"/"[x]" marker to get
-// its UTF-8 byte offset (token positions are not available from
-// markdown-it), then post taskToggle{offset, checked} to C++, which applies
-// the edit inside one undo action. The DOM checkbox is NOT flipped here:
-// C++ pushes the updated text back and the re-render moves the checkbox.
-// NOTE: the offsets must be UTF-8 BYTES (C++ coordinates), while scanning
-// runs on the JS string (UTF-16 code units) — the scanner tracks both.
-const TASK_MARKER_RE = /^(\s*(?:[-*+]|\d+[.)])\s+)\[([ xX])\]/gm;
-
-function nthTaskMarkerByteOffset(sectionText, ordinal) {
-  TASK_MARKER_RE.lastIndex = 0;
-  let seen = -1;
-  let m = null;
-  while ((m = TASK_MARKER_RE.exec(sectionText)) !== null) {
-    seen += 1;
-    if (seen === ordinal) {
-      const markerStartUtf16 = m.index + m[1].length;
-      // UTF-16 index → UTF-8 byte offset within the section
-      let bytes = 0;
-      for (let i = 0; i < markerStartUtf16; i += 1) {
-        const codePoint = sectionText.codePointAt(i);
-        bytes += codePoint <= 0x7f ? 1 : codePoint <= 0x7ff ? 2 : codePoint <= 0xffff ? 3 : 4;
-        if (codePoint > 0xffff) i += 1;
-      }
-      return { byteOffset: bytes, length: m[0].length - m[1].length };
-    }
-  }
-  return null;
-}
+// MDN: audit fix 2026-12-28 (Ergo P1-1) — the checkbox now carries the REAL
+// document byte offset of its '[' marker (data-mdn-task-offset, computed at
+// render time from markdown-it token positions in tasklist.js). The old
+// ordinal → regex re-scan (TASK_MARKER_RE / nthTaskMarkerByteOffset)
+// diverged from markdown-it: task items inside blockquotes matched the
+// regex but not the parser, markers inside fenced/indented code blocks
+// matched the regex as if they were real task items, and every divergence
+// rewrote the WRONG character in the source. taskToggle{offset, checked}
+// goes to C++, which applies the edit inside one undo action. The DOM
+// checkbox is NOT flipped here: C++ pushes the updated text back and the
+// re-render moves the checkbox. The offsets must be UTF-8 BYTES (C++
+// coordinates) — the conversion happens in tasklist.js at render time.
 
 function routeTaskClick(event) {
   const target = event.target;
@@ -288,20 +273,34 @@ function routeTaskClick(event) {
     : null;
   if (!input || !state.container || !state.container.contains(input)) return;
   if (!state.lastContent) return;
+  // MDN: audit fix 2026-12-28 (Ergo P1-1) — the click no longer needs the
+  // section text (offsets are computed at render time), but the section
+  // lookup stays: it proves the checkbox belongs to the CURRENT document
+  // render (stale DOM after a fast re-render cannot post an edit), AND it
+  // supplies the CURRENT section start: data-mdn-task-offset is
+  // SECTION-RELATIVE (review-flash-3 blocker 1 — an absolute offset baked
+  // at render time went stale when an earlier section changed length and
+  // this one kept its old DOM; the click flipped a neighboring marker).
   const sectionEl = input.closest('.mdn-section');
   const sectionId = sectionEl && sectionEl.dataset ? sectionEl.dataset.mdnSection : null;
   const section = state.lastContent.sections.find((s) => String(s.id) === String(sectionId));
   if (!section) return;
-  const ordinal = Number(input.getAttribute('data-mdn-task-index'));
+  const rawOrdinal = input.getAttribute('data-mdn-task-index');
+  const ordinal = rawOrdinal === null ? NaN : Number(rawOrdinal);
   const wasMarked = input.getAttribute('data-mdn-task-marked') === '1';
   if (!Number.isInteger(ordinal) || ordinal < 0) return;
-  const marker = nthTaskMarkerByteOffset(section.text, ordinal);
-  if (!marker) {
-    console.warn('[mdn-preview] taskToggle: marker not found in section');
+  // MDN: getAttribute returns null when the attribute is absent (offset
+  // could not be verified at render time) — Number(null) is 0 and would
+  // silently post a bogus edit candidate; the explicit null check keeps
+  // the promised warning real.
+  const rawOffset = input.getAttribute('data-mdn-task-offset');
+  const sectionRelative = rawOffset === null ? NaN : Number(rawOffset);
+  if (!Number.isInteger(sectionRelative) || sectionRelative < 0) {
+    console.warn('[mdn-preview] taskToggle: checkbox carries no source offset');
     return;
   }
-  // Absolute byte offset in the document (section start + marker position).
-  const absolute = (section.startOffset || 0) + marker.byteOffset;
+  const startOffset = Number(section.startOffset) || 0;
+  const absolute = sectionRelative + startOffset;
   const nextChecked = !wasMarked;
   if (state.bridge && typeof state.bridge.postMessage === 'function') {
     state.bridge.postMessage(JSON.stringify(coreMessages.taskToggle(absolute, nextChecked)));
@@ -331,8 +330,68 @@ function routeLinkClick(event) {
   console.warn('[mdn-preview] blocked link click:', href);
 }
 
+// MDN: Fix 5 (review-ergo-5 blocker 2) — render epoch. showNotice clears the
+// preview asynchronously of any in-flight render: the render captures the
+// epoch when it starts and drops its result if a notice superseded it, so a
+// slow render can never put stale sections back on screen or emit
+// sectionsChanged after the notice.
+let renderEpoch = 0;
+
+// MDN: removes every child element (section divs and/or the notice div). Works
+// on the real DOM and on the Node test shim (no textContent setter needed).
+function clearPreviewContent() {
+  const container = state.container;
+  if (!container) return;
+  while (container.firstElementChild) {
+    container.removeChild(container.firstElementChild);
+  }
+}
+
+// MDN: Fix 5 (review-ergo-5 blocker 2) — dedicated showNotice channel. The
+// old fake setContent{sections:[]} rendered nothing and the text was lost; a
+// notice is NOT a document: clear the rendered sections/DOM, show `text` as
+// one .mdn-notice div (textContent — never innerHTML: the text is plain),
+// cancel pending/debounced renders, and do NOT emit sectionsChanged (there
+// are no sections or stats to report). Scroll-sync is left untouched.
+function showNotice(text, kind) {
+  renderEpoch += 1;
+  pendingContent.item = null;
+  debouncedRender.cancel();
+  debouncedEmitSections.cancel();
+  queuedRender = null;
+  state.sectionsState = new Map();
+  state.lastContent = null;
+  state.lastRefreshAt = performance.now();
+  state.noticeEl = null;
+  clearPreviewContent();
+  const container = state.container;
+  if (!container) return;
+  const doc = container.ownerDocument;
+  const el = doc && typeof doc.createElement === 'function' ? doc.createElement('div') : null;
+  if (!el) return;
+  el.className = 'mdn-notice';
+  el.textContent = typeof text === 'string' ? text : '';
+  if (typeof kind === 'string' && kind) {
+    el.setAttribute('data-mdn-notice-kind', kind);
+  }
+  container.appendChild(el);
+  state.noticeEl = el;
+}
+
 function runRender(item) {
   const { text, sections, instant, receivedAt } = item;
+  const epoch = renderEpoch;
+  // MDN: Fix 5 — a document render supersedes a visible notice: drop the
+  // .mdn-notice element before the sections take over the container.
+  if (state.noticeEl) {
+    const staleNotice = state.noticeEl;
+    state.noticeEl = null;
+    if (staleNotice.parentNode && typeof staleNotice.parentNode.removeChild === 'function') {
+      staleNotice.parentNode.removeChild(staleNotice);
+    } else if (typeof staleNotice.remove === 'function') {
+      staleNotice.remove();
+    }
+  }
   state.lastContent = { text, sections };
   const updates = diffSections(sections, state.sectionsState);
   return applySectionUpdates(
@@ -349,6 +408,21 @@ function runRender(item) {
       state.lastRenderSections = m.sections;
     },
   ).then((newState) => {
+    if (epoch !== renderEpoch) {
+      // MDN: Fix 5 — a showNotice superseded this render while it was in
+      // flight (renders are serialized by pumpRenders, so a render epoch can
+      // only change through showNotice). Drop the result: the stale render
+      // already inserted/updated section elements inside applySectionUpdates
+      // — strip them and put the notice back if one is active. The next
+      // document render starts from an empty sectionsState and rebuilds every
+      // section, so clearing here loses nothing.
+      const container = state.container;
+      clearPreviewContent();
+      if (state.noticeEl) {
+        if (container) container.appendChild(state.noticeEl);
+      }
+      return;
+    }
     state.sectionsState = newState;
     state.lastRefreshAt = performance.now();
     state.lastRttMs = Math.round(performance.now() - receivedAt);
@@ -380,11 +454,9 @@ function pumpRenders() {
       // dedicated type so the host can log it at ERROR level.
       try {
         state.bridge.postMessage(
-          JSON.stringify({
-            type: 'renderError',
-            v: 1,
-            message: err && err.message ? err.message : String(err),
-          })
+          JSON.stringify(coreMessages.renderError(
+            err && err.message ? err.message : String(err),
+          ))
         );
       } catch {
         /* ignore */
@@ -489,6 +561,11 @@ export function boot(container, bridge, options = {}) {
         exportCurrentDocument().catch((err) => {
           console.error('[mdn-preview] export failed', err);
         });
+      } else if (msg.type === 'showNotice') {
+        // MDN: Fix 5 (review-ergo-5 blocker 2) — dedicated notice channel:
+        // the host cannot preview this buffer (e.g. non-UTF-8 encoding) and
+        // asks the preview to show one plain notice instead of a document.
+        showNotice(msg.text, msg.kind);
       }
     });
   }

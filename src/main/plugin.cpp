@@ -537,6 +537,11 @@ extern "C" __declspec(dllexport) void beNotified(SCNotification* notify) {
             // forced on with Ctrl+Alt+M (a .txt holding
             // markdown content could not enable the native view mode —
             // the isMarkdownBuffer() gate ignored the manual override).
+            // MDN: Fix 5 (review-ergo-5 blocker 3) — a buffer switch resets
+            // the non-UTF-8 notice gate: re-activating an ANSI buffer must
+            // re-send the notice (the preview used to keep the previous
+            // buffer's HTML on screen).
+            mn::render::contentPipelineOnBufferActivated();
             mn::render::contentPipelinePushDocument(true);
             if (mn::main::featureActiveForActiveBufferPublic()) {
                 mn::highlight::setHighlightEnabled(true);

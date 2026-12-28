@@ -14,6 +14,17 @@ std::wstring utf8ToWide(std::string_view utf8);
 // UTF-16 -> UTF-8.
 std::string wideToUtf8(std::wstring_view wide);
 
+// Converts bytes in `codePage` (a Win32 code page identifier, e.g. 1251 or
+// CP_ACP) to UTF-8 through UTF-16. Empty input yields an empty string and
+// returns true. CP_UTF8 (65001) is an UNCHECKED pass-through: the bytes are
+// copied to `out` as-is (the caller is responsible for UTF-8 validity checks
+// where it needs them; paste_command.cpp validates on that path). Returns
+// false when the conversion fails. Shared by the paste command and the
+// content pipeline — note the pipeline currently REFUSES non-UTF-8 buffers
+// rather than converting them (offset sync, AGENTS.md §12), so the preview
+// never receives converted text.
+bool codePageToUtf8(std::string_view bytes, unsigned int codePage, std::string& out);
+
 // ASCII-only lowercasing (locale independent).
 std::string toLowerAscii(std::string_view s);
 

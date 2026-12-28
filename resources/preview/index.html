@@ -11,10 +11,11 @@
      The C++ WebResourceRequested lock is the primary enforcement; this CSP
      also stops the browser from even attempting an external load.
      MDN: bugfix — style-src needs 'unsafe-inline': the host page carries its
-     StackEdit design tokens in an inline <style> element and sanitizer-kept
-     td/th alignment uses style attributes. CSS cannot execute scripts, so
-     this does not weaken the script-src lockdown. Verified: without it the
-     CSP silently dropped every style (preview rendered as bare HTML). -->
+     StackEdit design tokens in an inline <style> element. CSS cannot
+     execute scripts, so this does not weaken the script-src lockdown.
+     Verified: without it the CSP silently dropped every style (preview
+     rendered as bare HTML). (Audit Fix 6 later moved td/th alignment to
+     plain align attributes, but the inline host stylesheet remains.) -->
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src file: data:; font-src file: data:; connect-src 'none'; frame-src 'none'; child-src 'none'; object-src 'none'; media-src 'none'; base-uri 'none'; form-action 'none'">
 <title>MarkdownNative Preview</title>
 <style>
@@ -39,6 +40,9 @@
   .mdn-section img { max-width: 100%; }
   .mdn-section table { border-collapse: collapse; }
   .mdn-section th, .mdn-section td { border: 1px solid var(--border); padding: 4px 10px; }
+  /* MDN: audit Fix 6 — wide tables scroll inside their wrapper instead of
+     stretching the preview column (StackEdit .table-wrapper behavior). */
+  .mdn-section .table-wrapper { overflow-x: auto; }
   .mdn-section code { background: rgba(127,127,127,.15); border-radius: 3px; padding: 0 4px; }
   .mdn-section pre { background: rgba(127,127,127,.12); border-radius: 4px; padding: 10px; overflow-x: auto; }
   .mdn-section pre code { background: none; padding: 0; }
@@ -50,6 +54,18 @@
     font-style: italic;
     padding: 32px 0;
     text-align: center;
+  }
+  /* MDN: Fix 5 (review-ergo-5 blocker 2) — showNotice channel: one plain
+     notice replaces the rendered sections (e.g. the active buffer is not
+     UTF-8). Muted, readable, wraps on narrow panels. */
+  .mdn-notice {
+    color: color-mix(in srgb, var(--fg) 70%, var(--bg));
+    font-size: 15px;
+    line-height: 1.7;
+    padding: 32px 0;
+    text-align: center;
+    white-space: pre-line;
+    overflow-wrap: anywhere;
   }
   #mdn-status {
     position: fixed; bottom: 0; left: 0; right: 0; height: 20px;

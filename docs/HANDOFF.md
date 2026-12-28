@@ -1,6 +1,6 @@
 # Handoff: MarkdownNative 0.7.0 (audit fixes in progress)
 
-Дата последнего обновления: 2026-12-28 03:06 (Europe/Moscow).
+Дата последнего обновления: 2026-12-28 12:25 (Europe/Moscow).
 Этот файл — краткая точка восстановления состояния для продолжения работы
 после потери контекста. Читай его вместе с AGENTS.md до начала действий.
 
@@ -245,6 +245,345 @@ N++ перезапущен.
 Раздел дополняется по мере выполнения; общий статус рабочего дерева —
 `git status --short`. Фиксы применяются в порядке: XSS → WebView2 race →
 taskToggle (M4) → якоря/дубликаты id → прочие средние.
+
+### Аудит-фикс Fix 1: taskToggle bounds (сделано, 2026-12-28 09:03)
+
+- `src/render/task_toggle.cpp` — `isValidTaskMarkerRange(offset, length)`:
+  предикат `offset <= length && length - offset >= 3` вместо `offset + 2 >
+  length` (переполнение при `offset = UINT64_MAX-1`: `offset + 2` → 0);
+  `isTaskMarkerTriple(text)` — грамматика `[ ]`/`[x]`/`[X]`.
+- `src/render/task_toggle_command.cpp` — `applyTaskToggle` читает байты
+  маркера только после проверки диапазона; no-op при already-in-target-state
+  (замена `[X]`+`checked=true` отклоняется, `replacement = checked ? 'x' :
+  ' '`); `flippedMarkerState` удалён из решающего пути (стал мёртвым кодом).
+- `tests/cpp/test_task_toggle.cpp` — `OverflowProofRangeCheck` (UINT64_MAX
+  и границы) и `TripleByteGrammar` (грамматика маркера).
+- Проверено: build x64-debug чистый (/W4), ctest 172/172; ревью Ergo
+  (review-ergo-1) — APPROVE; ревью Flash подтвердило закрытие переполнения.
+
+### Аудит-фикс Fix 2: async-init failure + гонка init-pending (сделано, 2026-12-28 09:07)
+
+Закрывает Ergo P0-2 (молчаливая пустая панель при сбое асинхронной
+инициализации WebView2), гонку `g_environmentInitPending` (Flash) и
+Flash P2-4 (`g_pageReady` не сбрасывался при `contentPipelineStop`).
+
+- `src/render/webview2_controller.cpp`:
+  - сброс `g_environmentInitPending` перенесён ПОСЛЕ generation-проверки в
+    `EnvironmentCompletedHandler::Invoke` (раньше второй init мог запустить
+    дублирующее environment — два контроллера на один HWND, утечка);
+  - ошибки env-completion / controller-completion / `get_CoreWebView2`
+    == null теперь вызывают `notifyInitFailed(reason)` (не только лог);
+  - новый `ProcessFailed`-обработчик: сбой ДО загрузки host-страницы →
+    `notifyInitFailed`; ПОСЛЕ — только лог (init не дестроит работающее
+    превью);
+  - `g_webviewReadyGlobal` (true в `webview2PageReady`, false в
+    `destroyWebview2`), `notifyInitFailed` с try/catch (COM-колбэк).
+- `src/render/webview2_controller.h` — новый экспорт
+  `setWebview2InitFailedCallback(onFailed)`.
+- `src/render/preview_panel.cpp`:
+  - `kWebviewInitFailedMsg = WM_APP + 0x52`; `g_initFailReason`;
+  - `tryInitWebview2` регистрирует колбэк (пишет reason, `PostMessageW` на
+    панель; без панели — лог), очищает reason перед новой попыткой;
+  - `WM_PAINT` fallback показывает reason вместо generic-текста;
+  - обработчик сообщения сбрасывает `g_webviewReady`/`g_pageReady`,
+    `InvalidateRect`; `WM_DESTROY` чистит reason.
+- `src/render/content_pipeline.cpp` — `contentPipelineStop` сбрасывает
+  `g_pageReady = false` (повторное открытие панели: первый push не должен
+  уходить в полуготовый webview).
+- Проверено: build x64-debug чистый, ctest 172/172; отправлено на ревью
+  обоим моделям (review-ergo-2, review-flash-2).
+
+### Аудит-фикс Fix 3: taskToggle offset из markdown-it (сделано, 2026-12-28 09:11)
+
+Закрывает Ergo P1-1: re-scan regex `TASK_MARKER_RE` на клике расходился с
+markdown-it (blockquote-таски терялись, `[ ]` внутри fenced code считался
+маркером) — расхождение = правка НЕ ТОГО символа в исходнике.
+
+- `preview/src/core/tasklist.js`:
+  - новый экспорт `utf16LengthToBytes(text, utf16Length)`;
+  - core-рула строит `srcLines` + `lineByteStarts` (кумулятивные UTF-8
+    байты) из `state.src`; для каждого task-item вычисляет
+    `mdnTaskByteOffset` = `mdnSectionStart + lineByteStarts[map[0]] +
+    utf16LengthToBytes(lineText, markerColumn)` — АБСОЛЮТНЫЙ документный
+    байтовый оффсет '[' маркера;
+  - renderer эмитит `data-mdn-task-offset` рядом с index/marked.
+- `preview/src/main.js`: `TASK_MARKER_RE` и `nthTaskMarkerByteOffset`
+  УДАЛЕНЫ; `routeTaskClick` читает `data-mdn-task-offset` напрямую (lookup
+  секции сохранён как гейт актуальности DOM).
+- `preview/src/core/html_sanitizer.js`: `data-mdn-task-offset` в
+  ALLOWED_ATTRS (иначе санитайзер вырезал бы атрибут до клика).
+- `preview/test/task_toggle.test.js`: переписан на рендер через реальный
+  markdown-it + applyTasklist (8 тестов: ASCII-точность, sectionStart-сдвиг,
+  кириллица byte-exact, emoji 4 байта, fenced НЕ маркер, blockquote НАЙДЕН,
+  indented, paragraph-mention).
+- Golden: `preview/test/golden/{default,gfm}/tasklist.md.html` (+8 строк,
+  только tasklist-кейсы).
+- Проверено: `npm test` 47/47; `npm run build` OK; живой smoke: документ
+  с fence/blockquote/кириллицей/ordered/nested → 3 чекбокса, оффсеты
+  46/74/100 совпали с реальными байтовыми позициями '[' (независимый
+  подсчёт); C++ не менялся (ctest не затронут). Отправлено на ревью
+  review-ergo-3 / review-flash-3.
+
+### Аудит-фикс Fix 4 (мини): api.js protocol drift — renderError (сделано, 2026-12-28 09:15)
+
+- `preview/src/main.js` отправлял `renderError` inline-объектом мимо схемы
+  (`api.js` — «единственный источник правды» по §12, но типа не знал).
+  Fix: `coreMessages.renderError(message)` добавлен в `preview/src/api.js`
+  (+ заголовочный комментарий), main.js использует билдер
+  (`JSON.stringify(coreMessages.renderError(...))`). Остальные 5 вызовов
+  main.js уже шли через билдеры — inline-`stringify({…})` больше нет (0).
+- Проверено: `npm test` 47/47, `npm run build` OK (168.5kb).
+
+### Сверка очереди фиксов с кодом (2026-12-28 09:14)
+
+Из списка «Дальнейшие действия» HANDOFF п.2 уже сделаны в предыдущих
+сессиях и закоммичены (00f37c0 и ранее): тёмная тема при раннем
+`setTheme` (`previewPanelOnPageReady` ресендит dark, preview_panel.cpp:497),
+гейт `NPPN_FILESAVED` (`featureActiveForActiveBufferPublic`), stale
+large-notice (`g_largeNoticeSent` сбрасывается при смене буфера,
+content_pipeline.cpp:122), `toFileUri` percent-кодирование
+(`# % ? ` [ ] { } ^`, webview2_controller.cpp:114), SCN_MODIFIED-фильтр
+активной панели (plugin.cpp:594), `.MD`-регистр (`endsWithAscii`
+case-insensitive, str.cpp:72), restyle-лимит 2 МБ (editor_highlight.cpp:398),
+`NPPN_LANGCHANGED`-release подсветки (plugin.cpp:552). Остаток очереди —
+по результатам ревью Fix 2/3 и следующим находкам аудита.
+
+### Ревью Fix 2 (Ergo, review-ergo-2) — REQUEST CHANGES → правка внесена (2026-12-28 09:18)
+
+- Замечание ревью: fallback-текст обещал «The preview will retry on the
+  next panel toggle», но retry не был подключён — `showPanel(true)` не
+  вызывал переинициализацию; после pre-boot `ProcessFailed` оставался
+  `g_webview != nullptr`, и ранний guard `initWebview2` вообще блокировал
+  повтор.
+- Правка: `showPanel(true)` при `!g_webviewReady` теперь вызывает
+  `destroyWebview2()` (bump lifecycle-generation — stale-комплешины
+  игнорируются) + `tryInitWebview2()` + `InvalidateRect`
+  (preview_panel.cpp showPanel).
+- Попутно: убрана blank line at EOF в task_toggle_command.cpp (замечание
+  `git diff --check` из того же ревью).
+- Проверено: build x64-debug чистый, ctest 172/172, `git diff --check`
+  чист (только стандартные CRLF-предупреждения).
+- Ждём: review-flash-2, review-ergo-3, review-flash-3.
+
+### Ревью Fix 1 (Flash, review-flash-1) — APPROVE + follow-up (2026-12-28 09:23)
+
+- Вердикт APPROVE: переполнение устранено, три байта проверяются,
+  already-in-target-state корректен, регрессий нет. Follow-up замечания
+  закрыты сразу:
+  - `flippedMarkerState` (мёртвый код) удалён; заменён чистой функцией
+    `taskToggleShouldApply(open, state, close, checked)` (объявлена в
+    task_toggle_command.h, определена в task_toggle_command.cpp):
+    валидная тройка + сравнение СОСТОЯНИЯ (`done != checked`), не байта —
+    `[X]`+checked=true теперь честный no-op (замечания Flash п.1/п.4);
+  - лог при already-in-target-state разделён («or already in target
+    state») — п.3;
+  - тесты: `TaskToggleApply.ShouldApplyDecisionTable` (таблица 6 кейсов
+    + не-ASCII байты) и `isValidTaskMarkerRange(kMax, kMax)` — п. «упущено»;
+  - blank-at-EOF уже был убран ранее.
+- Сборочная инфраструктура: task_toggle_command.cpp добавлен в mdn_tests
+  через `target_sources` + новый `tests/cpp/test_npp_stubs.cpp`
+  (стабы `npp::isMarkdownBuffer`/`activeScintilla` — тестируется только
+  чистая логика, SCI-путь покрыт ручным чек-листом);
+  `target_include_directories(mdn_core PUBLIC ${MDN_NPP_INCLUDE_DIR})`.
+- Удалён мусор `preview/tmp_final_probe.mjs` (untracked проба прошлой
+  сессии).
+- Проверено: x64-debug, x64-release, x86-release — все чистые,
+  **ctest 173/173** в каждом (новый тест добавился).
+- Остаточный риск (зафиксирован, не блокирует): stale-оффсет, попавший
+  ровно на литеральную тройку `[ ]` в прозе/code-fence, отфлипнет байт
+  состояния — C++ не проверяет контекст списка; после Fix 3 JS шлёт
+  оффсеты из markdown-it, так что окно сужается до race «клик vs правка».
+
+### Ревью Fix 3 (Ergo, review-ergo-3) — REQUEST CHANGES → оба блокера закрыты (2026-12-28 09:31)
+
+Блокеры ревью (воспроизведены до правки: inline-bold offset 15, CRLF
+`[2,10]` вместо `[2,11]`):
+
+1. **Inline-разметка сразу после маркера ломала markerColumn** —
+   `firstChild.content` это только первый TEXT-токен; при `- [ ] **bold** x`
+   он пуст, формула «длина строки − остаток» указывала в середину строки
+   (вплоть до ВТОРИЧНОГО `[ ]` — исходный класс бага P1-1).
+   Fix: маркерная колонка теперь выводится ТОЛЬКО из префикса строки
+   item'а (регекс `/^(\s*(?:>[ \t>]*)?(?:[-*+]|\d+[.)])[ \t]+)\[([ xX])\]/`
+   на сырой строке; колонка = match[0].length − 3). При несовпадении
+   (lazy continuation) атрибут `data-mdn-task-offset` НЕ эмитится вовсе.
+2. **CRLF**: `state.src` нормализован (`\r\n`→`\n`), `lineByteStarts`
+   считал байты нормализованного текста → систематический сдвиг.
+   Fix: `renderSection` передаёт в env сырой текст секции
+   (`mdnSectionText`), tasklist.js строит строки/байты из него.
+3. `routeTaskClick`: `Number(null)===0` — явная проверка
+   `rawOffset === null` перед конверсией (обещанный warning реально
+   работает).
+4. Устаревшие комментарии (ordinal re-scan, TASK_MARKER_RE) вычищены.
+- Тесты: +7 новых (inline-разметка 11 кейсов, secondary-trap 3 кейса с
+  проверкой байта `Buffer.from(...)[offset] === '['`, CRLF 3 кейса,
+  nested, escaped marker) — preview/test/task_toggle.test.js,
+  **npm test 54/54**; golden не изменился (оффсеты в tasklist.md.html
+  совпали); bundle пересобран; ctest 173/173.
+- Отправлено на повторное ревью review-ergo-3 (финальный вердикт) —
+  жду ответа. review-flash-3 ещё работает.
+
+### Ревью Fix 3: повторное ревью Ergo — **APPROVE** (2026-12-28 09:33)
+
+review-ergo-3 подтвердил закрытие обоих блокеров одним словом APPROVE.
+Fix 3 закрыт по ревью (Flash-ревью ещё в работе).
+
+### Аудит-фикс Fix 5: не-UTF-8 буферы (сделано, 2026-12-28 10:02)
+
+Проблема аудита: `readDocumentText` отправлял в превью сырые байты буфера;
+при ANSI-кодировке файла (Encoding-диалог N++) не-ASCII отображался
+моджибейком. Молчаливая конвертация НЕ вариант: все оффсеты протокола
+(секции, taskToggle, selectionMapped) — в координатах исходника, а
+конвертация меняет байтовую длину → чекбокс-клик правил бы не тот символ.
+
+- `src/render/content_pipeline.cpp` — `readDocumentText` возвращает
+  пустую строку для буферов с `SCI_GETCODEPAGE != SC_CP_UTF8`;
+  `pushTextToPreview` показывает панель-нотис «convert to UTF-8»
+  (один раз на буфер, `g_lastEncodingNoticeBufferId`), в лог INFO.
+- `src/utils/str.{h,cpp}` — новый общий `codePageToUtf8(bytes, codePage,
+  out)` (UTF-16-мостик; CP_UTF8 — passthrough; пустой вход — true).
+- `src/edit/paste_command.cpp` — локальная копия конвертера удалена,
+  врапер поверх `utils::codePageToUtf8` (+ строгая UTF-8-валидация на
+  CP_UTF8-пути, как было).
+- `tests/cpp/test_str.cpp` — +4 теста (кириллица 1251 → «Привет»,
+  пустой вход, невалидная кодовая страница, UTF-8 passthrough).
+- Проверено: x64-debug, x64-release, x86-release — **ctest 177/177**,
+  предупреждений нет.
+
+### Fix 5: блокеры review-ergo-5 закрыты (сделано, 2026-12-28 11:22)
+
+Разбор ревью review-ergo-5 по Fix 5 (ANSI-кодировки).
+
+- **Блокер 1 (невалидный JSON нотиса)**. Старая рукописная строка
+  `setContent` с `\n`/`\u2192` внутри C++-литерала давала неверный JSON
+  (и `sections:[]` терял текст). Сборка нотиса вынесена в свободную
+  тестируемую функцию: новый `src/render/show_notice.{h,cpp}` —
+  `jsonEscape` (перенесён из `content_pipeline.cpp`, экранирует `"` `\`
+  и control-байты, не-ASCII пропускает как UTF-8), `buildShowNoticeJson(text,
+  kind)`, `encodingNoticeText()` (текст «This document is not UTF-8 encoded.
+  The preview requires UTF-8 … Convert: Encoding → Convert to UTF-8, then
+  save.»), `buildEncodingNoticeJson()`. `content_pipeline.cpp` шлёт
+  `{"type":"showNotice","v":1,"text":…,"kind":"encoding"}`; `\n` в JSON —
+  экранированные `\\n`, стрелка `→` — валидный UTF-8 в JSON-строке
+  (PostWebMessageAsJson принимает, `wideToUtf8`/`utf8ToWide` её сохраняют).
+- **Блокер 2 (`sections:[]` не рендерится)**. Введён отдельный
+  notice-канал протокола: `preview/src/api.js` — `hostMessages.showNotice
+  (text, kind) = {type:'showNotice', v:1, text, kind}` + шапка-комментарий
+  (C++→JS). `preview/src/main.js` — обработчик `showNotice`: `renderEpoch++`,
+  отмена pending/debounced рендера и `debouncedEmitSections`, очистка
+  `sectionsState`/`lastContent`/DOM, вставка одного `div.mdn-notice`
+  (`textContent`, `data-mdn-notice-kind`), **без** `sectionsChanged`/
+  статистики; scroll-sync не тронут. `runRender` снимает notice при
+  следующем `setContent` и сверяет epoch в `.then` (in-flight рендер,
+  вытесненный нотисом, не возвращает секции и не эмитит). Стиль
+  `.mdn-notice` — в `resources/preview/index.html` (приглушённый `color-mix`,
+  `white-space: pre-line`, центр).
+- **Блокер 3 (stale-превью A→B→A)**. `g_lastEncodingNoticeBufferId`
+  вынесен в anon-ns и сбрасывается: (1) `contentPipelineOnBufferActivated()`
+  — новый экспорт `content_pipeline.h`, вызывается из `plugin.cpp`
+  (`NPPN_BUFFERACTIVATED`) **до** `contentPipelinePushDocument(true)`;
+  (2) `contentPipelineStop()`; (3) `contentPipelineStart()`; (4) в
+  `pushTextToPreview` при `bufferChanged`; (5) после успешного UTF-8
+  разбора (`splitSections`). Повторная активация того же ANSI-буфера снова
+  шлёт нотис; `SCN_MODIFIED`-спам на активном ANSI-буфере — нет (гейт по
+  `bufferId` остался).
+- **Мелочи**: `readDocumentText` проверяет `SCI_GETCODEPAGE` ДО
+  `SCI_GETLENGTH`/`SCI_GETTEXT` (ANSIC-текст зря не копируется);
+  `src/utils/str.h` — убран `<windows.h>`, сигнатура
+  `codePageToUtf8(std::string_view, unsigned int, std::string&)`,
+  комментарий исправлен (CP_UTF8 — passthrough; pipeline НЕ конвертирует,
+  а отказывает); `str.cpp` — `unsigned int` + `static_cast<UINT>`;
+  `test_str.cpp` — `CP_UTF8` заменён на литерал `65001`.
+- **Тесты**: `tests/cpp/test_show_notice.cpp` (`ShowNotice.*`, 9 тестов:
+  экранирование кавычек/`\`/control, `\n` не как raw-байт, `→` декодируется
+  из UTF-8, форма сообщения без `sections`/`setContent`, валидный JSON,
+  kind экранируется, текст нотиса); `preview/test/show_notice.test.js`
+  (`show_notice_js`, 7 тестов на DOM-шиме: схема, wire-JSON, очистка
+  секций + один `.mdn-notice` без `sectionsChanged`, plain-text, отмена
+  pending-рендера, вытеснение in-flight рендера, следующий `setContent`
+  заменяет нотис); `test_str.cpp` `Str.CodePage*` по-прежнему зелёные.
+- Подключено: `CMakeLists.txt` — `show_notice.cpp` в `MarkdownNative` и
+  `mdn_core`, `tests/cpp/test_show_notice.cpp` в `mdn_tests`, ctest-тест
+  `preview_show_notice_js`; `preview/package.json` — `test/show_notice.test.js`
+  в `scripts.test`.
+- Проверено (2026-12-28 11:21): `cmake --build --preset win-x64-debug` —
+  **exit 0**, 0 warning/0 error, `MarkdownNative.dll` собран; мои TU под
+  `/W4` чистые (`show_notice`, `content_pipeline`, `plugin`, `str`);
+  `ctest --preset win-x64-debug` — **190/190** зелёные (включая
+  `ShowNotice.*`/`Str.CodePage*` и `preview_show_notice_js`);
+  `preview: npm test` — **73/73**; `npm run build` — бандл 171.0kb.
+  (Пока шла верификация, `MarkdownNative.dll` временно не линковался
+  из-за параллельных правок fix2 в `webview2_controller.cpp`; после их
+  завершения (fix2 подтвердил) сборка зелёная — к Fix 5 отношения не
+  имеет. ctest-номера сдвинулись 189→190 из-за теста, добавленного
+  параллельной задачей; `preview_show_notice_js` — #190.)
+
+### Fix 2: блокеры review-flash-2 закрыты (сделано, 2026-12-28 11:23)
+
+Закрыты 5 блокеров вердикта REQUEST CHANGES по Fix 2 (обработка недоступности
+WebView2) + мелочи; поколение (`g_lifecycleGeneration`) теперь захватывается
+при РЕГИСТРАЦИИ каждого обработчика, а не читается из глобала в `Invoke`.
+
+- `src/render/webview2_controller.h` — `setWebview2InitFailedCallback` заменён
+  на `setWebview2FailedCallback(std::function<void(const std::string& reason,
+  bool postBoot)>)`; новый экспорт `unsigned webview2LifecycleGeneration()`.
+- `src/render/webview2_controller.cpp`:
+  - `notifyWebviewFailed(reason, postBoot)` (try/catch, COM-граница) —
+    единый канал «webview недоступен»; `g_webviewFailedCallback`;
+  - **блокер 1**: синхронный `FAILED(CreateCoreWebView2Controller)` (:771-783)
+    и ранний выход `parent == nullptr || g_environment == nullptr`
+    (:756-764) теперь уведомляют панель (reason с hr / «skipped»);
+  - **блокер 2**: `NavigationCompleted` с `isSuccess == FALSE` (:568-588):
+    эскалируется только ЗАПИСАННАЯ навигация host-страницы
+    (`navId == g_hostPageNavId`); отменённая/`about:blank` — лог; reason
+    `WebView2 host page failed to load (webErrorStatus=…)`;
+  - **блокер 3**: `issued` захвачен при регистрации в
+    `ControllerCompletedHandler` (`const unsigned issued = g_lifecycleGeneration;`
+    в `createControllerForPanel`, :769-770) и в `EnvironmentCompletedHandler`
+    (`setIssuedGeneration`, :186/:814; поле `m_issuedGeneration` :227/:705);
+    проверка `issued != g_lifecycleGeneration` в начале
+    `WebMessageReceived` (:301), `NavigationCompleted` (:563),
+    `ProcessFailed` (:636); `webview2PageReady(unsigned issued)` (:723) не
+    зовёт callback для stale-поколения; wParam `kWebviewUnavailableMsg` =
+    `issued`, lParam = postBoot; `g_webviewReadyGlobal = false` перенесён
+    ДО `controller->Close()`/`Reset()` (:894);
+  - **блокер 4**: политика `ProcessFailed` (:649-676): фатальны только
+    `BROWSER_PROCESS_EXITED` (reason `WebView2 browser process exited`) и
+    `RENDER_PROCESS_EXITED` (reason `WebView2 renderer process exited`; оба
+    эскалируются и pre-, и post-boot; post-boot browser exit = «webview died» → та же
+    панель); `GPU/UTILITY/SANDBOX_HELPER/PPAPI_*/FRAME_RENDER_PROCESS_EXITED
+    /RENDER_PROCESS_UNRESPONSIVE/UNKNOWN` — только лог в любой фазе
+    (комментарий: frame info в `ICoreWebView2ProcessFailedEventArgs` нет,
+    поэтому `FRAME_RENDER` — subframe — остаётся логом);
+  - мелочь: `destroyWebview2()` обнуляет `g_webviewFailedCallback` и
+    `g_pageReadyCallback` (:906-907); `#else`-заглушки для новых экспортов
+    (:931-932).
+- `src/render/preview_panel.cpp`:
+  - `kWebviewInitFailedMsg` → `kWebviewUnavailableMsg = WM_APP + 0x52`
+    (wParam = generation, lParam = postBoot); `g_unavailableReason` /
+    `g_unavailableGeneration`; колбэк `setWebview2FailedCallback` кладёт
+    reason+generation и `PostMessageW(..., wParam=generation, lParam=postBoot)`;
+  - обработчик (:310-344): проверка `generation == webview2LifecycleGeneration()
+    && generation == g_unavailableGeneration` (stale игнор), pre-boot алярм
+    игнор, если `g_pageReady` уже true; затем `destroyWebview2()`, сброс
+    `g_webviewReady`/`g_pageReady`, **`contentPipelineOnWebviewFailed()`**,
+    `g_initFailReason = g_unavailableReason`, `InvalidateRect`;
+  - `previewPanelOnPageReady` (:558) восстанавливает `g_webviewReady = true`;
+  - `paintFallback`: `DT_WORDBREAK | DT_EDITCONTROL` в обоих `DrawTextW`.
+- `src/render/content_pipeline.h` — новый экспорт
+  `contentPipelineOnWebviewFailed()` (:43).
+- `src/render/content_pipeline.cpp` — **блокер 5**: `g_repushOnReady`;
+  `contentPipelineOnWebviewFailed()` (:371-380) сбрасывает `g_pageReady=false`,
+  ставит `g_repushOnReady=true` (не чистит `g_pendingJson`); в
+  `contentPipelineOnPageReady()` (:364-368) при флаге — `pushTextToPreview(true)`
+  (перепуш текущего документа после retry, иначе панель пустая до следующей
+  правки); `contentPipelineStop()` сбрасывает и `g_repushOnReady` (:297).
+- **Проверено** (после финальной правки reason-строк): все четыре пресета
+  `win-x64-debug`, `win-x64-release`, `win-x86-debug`, `win-x86-release` —
+  сборка exit 0, 0 warning/0 error, `MarkdownNative.dll` собран; `ctest` на
+  каждом — **190/190**; `npm test` 73/73 (lead). Живая проверка
+  сбоя WebView2 (битый `resources/preview/index.html`, kill browser-процесса)
+  не проводилась — только сборка/тесты. Не закоммичено.
 
 ### Аудит-фикс XSS-санитайзера (сделано, 2026-12-27)
 
@@ -545,10 +884,83 @@ buffer») — гейт работает.
   `LaunchingExternalUriScheme` — только при рантайме с `ICoreWebView2_18`;
   x86-сборка не проверялась.
 
+## Аудит-фиксы 0.7.0: итоговое состояние (2026-12-28 12:10)
+
+Все восемь фиксов двух аудитов реализованы; Fix 1–3 и 5 одобрены
+ревьюерами, Fix 4 перевыполнен по вердикту review-flash-3 (см. ниже),
+Fix 6/7/8 описаны в CHANGELOG. Полный прогон: x64-debug / x64-release /
+x86-debug / x86-release — ctest **190/190**, `/W4` без предупреждений;
+`npm test` 91/91; бандл пересобран. Версия всех DLL 0.6.11.0 (rc-макросы
+и About согласованы; CHANGELOG ведёт раздел Unreleased поверх 0.6.11 —
+релиз будет 0.7.0).
+
+- **Fix 4 v3 (reserved-set, перевнёс после REQUEST CHANGES)**:
+  `preview/src/core/anchors.js` — `createSlugRegistry(seedIds)` (единственная
+  фабрика): реестр — множество занятых id, кандидат `base`, `base-1`,
+  `base-2`… до первого свободного, выбранный сразу резервируется.
+  Починен и предсуществующий дефект полного рендера: `# Dup/# Dup/# Dup 1`
+  теперь `dup, dup-1, dup-1-1` (было `dup, dup-1, dup-1` — дубль).
+  `preview/src/core/section_pipeline.js`: в entry секции хранится
+  `emittedIds` (фактические id, собранные обёрткой реестра в
+  `renderSection`); сид нового реестра — `emittedIds` всех unchanged-секций;
+  `mergeRegistries`, `slugSeenBefore/After`, `exportSeen`/`seed` удалены.
+  Инвариант: уникальность id в любом сценарии правки (first/middle/last,
+  delete, rename, insert) + стабильность свободных id (`# A/# B` с правкой
+  body первой больше не даёт `a-1`). Тесты: `incremental_slug.test.js`
+  13 (8 прежних + 5 новых: Chapter/Chapter-1, Version/Version-1,
+  Dup2/Dup/Dup, стабильность A/B, full-render Dup/Dup/Dup-1).
+- **Fix 5 (не-UTF-8 буферы)**: `SCI_GETCODEPAGE`-гейт до чтения текста;
+  не-UTF-8 буфер → notice-канал `showNotice` (`src/render/show_notice.{h,cpp}`,
+  `div.mdn-notice` в main.js, отмена pending/in-flight рендеров, без
+  sectionsChanged/статистики), один раз на активацию буфера; конвертация —
+  только в `Paste as Markdown` (`codePageToUtf8`). Закрыт ревью Ergo
+  (APPROVE) и fix5-notice-blockers; детали в `docs/HANDOFF.md:453–517`.
+- **Fix 2 (сбой WebView2)**: единый `notifyWebviewFailed`, повторы по
+  поколениям контроллера, `contentPipelineOnWebviewFailed` + re-push,
+  `ProcessFailed` fatal только для BROWSER/RENDER_PROCESS_EXITED; закрыт
+  fix2-webview-blockers (4 пресета 190/190; живой сбой рантайма не
+  воспроизводился — отмечено как непроверенное).
+- **Fix 6 (таблицы)**: `preview/src/core/tables.js` — `div.table-wrapper`
+  + `align` из `text-align` маркеров; санитайзер и экспорт сохраняют оба;
+  golden `table_align.md` + 8 юнит-тестов.
+
+Ревью-статус на 12:10: Fix 3 — APPROVE (flash-3, фаззинг 200K split /
+20K документов); Fix 5 — APPROVE (ergo-5 финальный); Fix 4 v3 — отправлен
+на повторное ревью flash-3 (m11668); Fix 2 — отправлен flash-2 (m11625,
+ответа ещё нет); Fix 6 — отправлен flash-5/ergo-5 (m11292).
+
+Обновление 12:25 — все ревью закрыты APPROVE:
+
+- **Fix 4 v3** — APPROVE flash-3 (fuzz 1500 документов / 4310
+  инкрементальных шагов, 0 дублей). По замечаниям 1 и 3 починен шим
+  `ShimElement` в `incremental_slug.test.js` (move-семантика
+  appendChild/insertBefore) и обновлены устаревшие комментарии про
+  absolute-seed; npm test 91/91.
+- **Fix 2** — APPROVE flash-2. Рекомендация 3.1 закрыта сразу:
+  `contentPipelineOnWebviewFailed()` теперь сбрасывает
+  `g_lastEncodingNoticeBufferId` и `g_largeNoticeSent` (восстановленная
+  после смерти webview панель пере-показывает notice для ANSI/>2 МБ
+  буферов вместо пустого экрана); все 4 пресета пересобраны, 190/190.
+  Остаточные рекомендации flash-2 (не блокеры, backlog): generation-guard
+  для NavigationStarting/FrameNavigationStarting/NewWindowRequested/
+  WebResourceReceived, reason при синхронном отказе env, политика
+  RENDER_PROCESS_UNRESPONSIVE/UNKNOWN (сейчас log-only осознанно),
+  ICoreWebView2ProcessFailedEventArgs2 для cause/exit code, тесты
+  isFatalProcessFailedKind/buildFallbackText/content_pipeline-состояний.
+- **Fix 6** — APPROVE flash-5 (O(n²) rewriteAlignAttrs закрыт:
+  108.8 КБ за 10.5 мс против 1656 мс раньше; golden gfm/table_align.md).
+
+Не сделано (backlog, не блокеры — подтверждено ревью): move-семантика
+DOM-шима (сценариев перестановок в тестах нет), длинная строка
+`tasklist.js:65` (prettier), `mdnSectionStart` в env не используется
+такими правилами, фаззинг-хелпер якорей, юнит-тест
+`cfHtmlToUtf8`/`decodeFragmentBytes` (paste-путь).
+
 ## Дальнейшие действия
 
 1. ~~Аудит-фиксы XSS / WebView2 race / taskToggle / дубликаты якорей~~ —
-   сделано (см. выше), ожидает коммита.
+   сделано (Fix 1–8, см. раздел «Аудит-фиксы 0.7.0: итоговое состояние»),
+   ожидает ревью-вердиктов по Fix 4 v3 / Fix 2 / Fix 6 и коммита.
 2. Оставшиеся средние фиксы из аудита (по убыванию приоритета):
    - тёмная тема: `applyDarkMode` шлёт `setTheme` только при
      `g_webviewReady` — если тёмный режим включён до готовности страницы,

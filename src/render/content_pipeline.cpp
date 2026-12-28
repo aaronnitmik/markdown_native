@@ -11,6 +11,7 @@
 #include "markdown/section_split.h"
 #include "npp/npp_plugin_api.h"
 #include "render/scroll_sync.h"
+#include "render/show_notice.h"
 #include "settings/settings_store.h"
 #include "utils/debounce.h"
 #include "utils/log.h"
@@ -38,12 +39,42 @@ HWND g_timerWindow = nullptr; // window the debounce/scroll timer is attached to
 // JS 25 ms debounce).
 UINT_PTR g_lastPushedBufferId = 0;
 bool g_largeNoticeSent = false; // one "paused" notice per large document
+// MDN: audit fix (review-flash-2, item 4) — a webview death (or init failure)
+// drops g_pageReady, and g_pendingJson is empty after the first boot; the
+// retried page must be re-seeded with the CURRENT document on its own boot,
+// otherwise the preview stays blank until the next edit.
+bool g_repushOnReady = false;
+// MDN: Fix 5 (review-ergo-5 blocker 3) — buffer id whose non-UTF-8 notice is
+// already on screen. It is a gate against notice SPAM on every SCN_MODIFIED of
+// an ANSI buffer, NOT a "once per buffer forever" latch: it is reset on every
+// buffer activation (contentPipelineOnBufferActivated + the bufferChanged
+// branch of pushTextToPreview), on pipeline stop/start, and after every
+// successful UTF-8 render, so returning to the same ANSI buffer shows the
+// notice again (the preview must never keep showing buffer B's HTML while
+// buffer A is active).
+UINT_PTR g_lastEncodingNoticeBufferId = 0;
 
 // MDN: SCI_GETTEXT into a std::string. Adds the trailing NUL; we cut it.
 // Truncate by the byte length Scintilla reported — strlen() truncated the
 // document at an embedded NUL byte.
 // npp::sciSend targets the active Scintilla view (npp_plugin_api.h).
 std::string readDocumentText() {
+    // MDN: audit fix (encodings) — the preview core speaks UTF-8 only
+    // (AGENTS.md §13), but a Scintilla buffer can hold ANSI bytes (its
+    // code page is whatever N++ / the file's encoding dialog chose).
+    // Sending raw ANSI bytes made non-ASCII text render as mojibake;
+    // silently converting would DESYNC every offset the protocol carries
+    // (section bounds, taskToggle, selectionMapped are in SOURCE byte
+    // coordinates, AGENTS.md §12) because conversion changes the byte
+    // length — and a wrong taskToggle offset can corrupt the document.
+    // So: refuse non-UTF-8 buffers; the caller shows the panel notice.
+    // MDN: Fix 5 (review-ergo-5 minor 4) — the code-page check comes BEFORE
+    // SCI_GETTEXT: copying a whole ANSI document only to throw it away wasted
+    // work on every keystroke of a non-UTF-8 buffer.
+    const LRESULT cp = npp::sciSend(SCI_GETCODEPAGE);
+    if (cp != SC_CP_UTF8) {
+        return {};
+    }
     const LRESULT len = npp::sciSend(SCI_GETLENGTH);
     if (len <= 0) {
         return {};
@@ -53,34 +84,6 @@ std::string readDocumentText() {
                  reinterpret_cast<LPARAM>(buf.data()));
     buf.resize(static_cast<size_t>(len));
     return buf;
-}
-
-// Escapes a UTF-8 string for embedding in a JSON string literal.
-// Local fallback when utils/json_escape.h is absent (M1 keeps the file
-// count low; the escaping rule is identical).
-std::string jsonEscape(const std::string& s) {
-    std::string out;
-    out.reserve(s.size() + 8);
-    for (const char c : s) {
-        switch (c) {
-        case '"': out += "\\\""; break;
-        case '\\': out += "\\\\"; break;
-        case '\b': out += "\\b"; break;
-        case '\f': out += "\\f"; break;
-        case '\n': out += "\\n"; break;
-        case '\r': out += "\\r"; break;
-        case '\t': out += "\\t"; break;
-        default:
-            if (static_cast<unsigned char>(c) < 0x20) {
-                char tmp[8]{};
-                snprintf(tmp, sizeof(tmp), "\\u%04x", c);
-                out += tmp;
-            } else {
-                out += c;
-            }
-        }
-    }
-    return out;
 }
 
 UINT_PTR currentBufferId() {
@@ -113,6 +116,12 @@ void pushTextToPreview(bool forceInstant, bool forceLargeRender) {
     // scrolled (also covers the large-document notice below, which never
     // produces a matching sectionsChanged).
     if (bufferChanged) {
+        // MDN: Fix 5 (review-ergo-5 blocker 3) — belt and braces with
+        // contentPipelineOnBufferActivated(): any change of the active buffer
+        // resets the non-UTF-8 notice gate, so even a buffer switch that did
+        // not go through NPPN_BUFFERACTIVATED re-shows the notice instead of
+        // keeping the previous buffer's preview on screen.
+        g_lastEncodingNoticeBufferId = 0;
         scrollSyncOnBufferPushed(static_cast<std::uintptr_t>(bufferId));
         // MDN: audit fix (stale notice) — the "paused" notice is per
         // DOCUMENT, not global. Switching from a large buffer A to a small
@@ -123,6 +132,37 @@ void pushTextToPreview(bool forceInstant, bool forceLargeRender) {
     }
     g_lastPushedBufferId = bufferId;
     std::string text = readDocumentText();
+    // MDN: audit fix (encodings) — non-UTF-8 buffers return an empty text
+    // from readDocumentText (see the comment there): an ANSI buffer cannot
+    // be rendered without desyncing every protocol offset. Show the panel
+    // notice instead of mojibake.
+    // MDN: Fix 5 (review-ergo-5 blockers 1+2) — the notice is a dedicated
+    // showNotice message (see render/show_notice.h), built through the
+    // escaped-JSON builder: the old hand-written setContent literal with
+    // sections:[] rendered an empty preview and its text was lost.
+    // MDN: Fix 5 (review-ergo-5 blocker 3) — the gate is reset on every
+    // buffer activation / pipeline stop / UTF-8 render (see the comment on
+    // g_lastEncodingNoticeBufferId), so re-activating the same ANSI buffer
+    // re-sends the notice while SCN_MODIFIED spam on that buffer does not.
+    // The bufferChanged branch above also resets the gate, so any change of
+    // the active buffer re-shows the notice even without the activation hook.
+    if (text.empty() && npp::sciSend(SCI_GETLENGTH) > 0 &&
+        npp::sciSend(SCI_GETCODEPAGE) != SC_CP_UTF8) {
+        if (bufferId != g_lastEncodingNoticeBufferId) {
+            g_lastEncodingNoticeBufferId = bufferId;
+            utils::Log::info(
+                "buffer is not UTF-8 (cp=" +
+                std::to_string(static_cast<long>(npp::sciSend(SCI_GETCODEPAGE))) +
+                ") — preview paused; convert the file to UTF-8");
+            const std::string notice = buildEncodingNoticeJson();
+            if (!g_pageReady || !isWebview2Ready()) {
+                g_pendingJson = notice;
+            } else {
+                postJsonToPreview(notice);
+            }
+        }
+        return;
+    }
     // MDN: above kLargeFileLimitBytes the preview renders on
     // demand only (Ctrl+S / button), never on every keystroke.
     constexpr size_t kLargeFileLimitBytes = 2 * 1024 * 1024;
@@ -150,6 +190,12 @@ void pushTextToPreview(bool forceInstant, bool forceLargeRender) {
     g_largeNoticeSent = false;
     const std::vector<markdown::Section> sections =
         markdown::splitSections(text);
+    // MDN: Fix 5 (review-ergo-5 blocker 3) — a successful UTF-8 render means
+    // the preview no longer shows the encoding notice: clear the gate so a
+    // later switch back to a non-UTF-8 buffer (even the SAME ANSI buffer
+    // after converting it to UTF-8, rendering, then reopening it as ANSI)
+    // shows the notice again instead of silently keeping this document.
+    g_lastEncodingNoticeBufferId = 0;
     // MDN: instant is the FIRST render of THIS buffer (first push after page
     // boot, or the user switched to another buffer), NOT every edit.
     const bool instant = forceInstant || !g_pageReady || bufferChanged;
@@ -209,6 +255,10 @@ void contentPipelineStart() {
         return;
     }
     g_started = true;
+    // MDN: Fix 5 (review-ergo-5 blocker 3) — fresh pipeline: the first
+    // non-UTF-8 push must show the notice (also covers start without a
+    // preceding stop in tests/tools).
+    g_lastEncodingNoticeBufferId = 0;
     // MDN: NULL-window timers only fire when the caller thread pumps messages
     // through DispatchMessage; in N++'s UI thread that proved unreliable
     // (observed live: TimerProc never invoked after SCN_MODIFIED bursts).
@@ -234,7 +284,31 @@ void contentPipelineStop() {
         KillTimer(g_timerWindow, kTimerId);
     }
     g_timerWindow = nullptr;
+    // MDN: audit fix 2026-12-28 (P2, Flash) — the page-ready flag is a
+    // cached property of the webview that contentPipelineStart owned; after
+    // destroy + re-create (panel toggle) the new page must boot again before
+    // pushes are allowed. Without this reset, the first push after a panel
+    // re-open targeted a half-initialized webview (no host-page document yet)
+    // and the webviewReady check alone could pass while g_pageReady was
+    // still true from the previous incarnation.
+    g_pageReady = false;
+    // MDN: audit fix (review-flash-2, item 4) — a stopped pipeline has no
+    // retried page to re-push into.
+    g_repushOnReady = false;
+    // MDN: Fix 5 (review-ergo-5 blocker 3) — the encoding-notice gate is
+    // per pipeline incarnation; a restarted pipeline must be allowed to show
+    // the notice for whatever buffer is active.
+    g_lastEncodingNoticeBufferId = 0;
     utils::Log::info("pipeline stopped; timer killed");
+}
+
+void contentPipelineOnBufferActivated() {
+    // MDN: Fix 5 (review-ergo-5 blocker 3) — called from NPPN_BUFFERACTIVATED
+    // BEFORE the instant push. The static "one notice per buffer" latch let
+    // A(ANSI) → B(UTF-8) → A(ANSI) keep B's. Reset the gate so every
+    // activation of a non-UTF-8 buffer sends the notice again; the gate still
+    // suppresses repeat notices for SCN_MODIFIED edits of the same buffer.
+    g_lastEncodingNoticeBufferId = 0;
 }
 
 void contentPipelineOnEditorChanged() {
@@ -283,6 +357,33 @@ void contentPipelineOnPageReady() {
         postJsonToPreview(g_pendingJson);
         g_pendingJson.clear();
     }
+    // MDN: audit fix (review-flash-2, item 4) — after a webview death / init
+    // failure the retried page booted with an empty pipeline cache: re-push
+    // the current document (rebuilt from the active buffer, instant = true)
+    // so a toggle-retry shows the document again before the next edit.
+    if (g_repushOnReady) {
+        g_repushOnReady = false;
+        utils::Log::info("page ready: re-pushing current document after webview recovery");
+        pushTextToPreview(true);
+    }
+}
+
+void contentPipelineOnWebviewFailed() {
+    // MDN: audit fix (review-flash-2, items 4/5) — the webview is gone (or
+    // never booted): the old page's ready state is meaningless, and the next
+    // successful boot must re-push the current document. g_pendingJson is
+    // deliberately left alone: content that arrived while the page was
+    // loading still flushes on the next boot.
+    // MDN: review-flash-2 follow-up 3.1 — the repush goes through
+    // pushTextToPreview(), which suppresses the non-UTF-8 / large-document
+    // notices while their per-buffer gates are set. A fresh webview starts
+    // with an empty page, so the gates must reset here or the recovered
+    // panel stays blank for ANSI and >2 MB buffers until the next edit.
+    g_lastEncodingNoticeBufferId = 0;
+    g_largeNoticeSent = false;
+    g_pageReady = false;
+    g_repushOnReady = true;
+    utils::Log::info("webview unavailable: page-ready reset, current document will re-push on boot");
 }
 
 } // namespace mn::render

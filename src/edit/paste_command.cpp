@@ -126,31 +126,25 @@ UINT codePageFromCharset(std::string_view charset) {
     return 0;
 }
 
+// Validates that a UTF-8 payload has no invalid byte sequences.
+bool isValidUtf8(std::string_view bytes) {
+    return MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, bytes.data(),
+                               static_cast<int>(bytes.size()), nullptr, 0) > 0;
+}
+
 // Converts bytes in `codePage` to UTF-8. Returns false on conversion failure.
+// MDN: moved to utils::codePageToUtf8 (shared with the content pipeline);
+// this local wrapper keeps the old call sites and adds strict UTF-8
+// validation on the CP_UTF8 path (paste callers want MB_ERR_INVALID_CHARS).
 bool codePageToUtf8(std::string_view bytes, UINT codePage, std::string& out) {
     if (bytes.empty()) {
         out.clear();
         return true;
     }
-    const DWORD flags = (codePage == CP_UTF8) ? MB_ERR_INVALID_CHARS : 0;
-    const int wideLen = MultiByteToWideChar(codePage, flags, bytes.data(),
-                                            static_cast<int>(bytes.size()), nullptr, 0);
-    if (wideLen <= 0) {
+    if (codePage == CP_UTF8 && !isValidUtf8(bytes)) {
         return false;
     }
-    std::wstring wide(static_cast<size_t>(wideLen), L'\0');
-    if (MultiByteToWideChar(codePage, flags, bytes.data(), static_cast<int>(bytes.size()),
-                            wide.data(), wideLen) <= 0) {
-        return false;
-    }
-    out = utils::wideToUtf8(wide);
-    return true;
-}
-
-// Validates that a UTF-8 payload has no invalid byte sequences.
-bool isValidUtf8(std::string_view bytes) {
-    return MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, bytes.data(),
-                               static_cast<int>(bytes.size()), nullptr, 0) > 0;
+    return utils::codePageToUtf8(bytes, codePage, out);
 }
 
 // Decodes `raw` using the header/meta charset; falls back to UTF-8, then ACP.

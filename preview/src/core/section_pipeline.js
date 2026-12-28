@@ -34,11 +34,35 @@ export function sectionHash(text) {
 // independently but anchor ids must stay unique ACROSS the document (audit
 // fix: two sections with the same heading used to emit duplicate id attrs,
 // breaking #anchor navigation for every section after the first).
-export async function renderSection(sectionText, presetName, sectionStart = 0, slugRegistry = null) {
+// `emittedIds` (optional) receives the anchor ids this render emitted
+// (section_pipeline stores them per entry to seed later incremental renders).
+export async function renderSection(sectionText, presetName, sectionStart = 0, slugRegistry = null, emittedIds = null) {
   const md = await getMarkdownIt(presetName);
-  const env = { mdnSectionStart: sectionStart };
+  // MDN: audit fix follow-up (CRLF) — markdown-it's `normalize` core rule
+  // rewrites \r\n → \n inside state.src, so byte offsets computed FROM
+  // state.src drift on CRLF documents. The render env carries the RAW
+  // section text (pre-normalization) for token rules that need true byte
+  // coordinates (tasklist.js data-mdn-task-offset).
+  const env = { mdnSectionStart: sectionStart, mdnSectionText: sectionText };
   if (slugRegistry) env.mdnUniqueSlug = slugRegistry;
+  // MDN: Fix 4 — collect the ids this section actually emitted. The
+  // registry wraps attrSet in applyAnchors; collecting from it (rather than
+  // re-parsing the html) keeps the source of truth in one place.
+  const ids = [];
+  if (emittedIds && slugRegistry) {
+    const inner = slugRegistry;
+    const tracking = (text) => {
+      const id = inner(text);
+      ids.push(id);
+      return id;
+    };
+    // The reserved-set registry is a plain function; nothing else is read here.
+    env.mdnUniqueSlug = tracking;
+  }
   const rawHtml = md.render(sectionText, env);
+  if (emittedIds) {
+    emittedIds.push(...ids);
+  }
   return sanitizeSectionHtml(rawHtml);
 }
 
@@ -123,8 +147,25 @@ export function applySectionUpdates(
   // render, shared by every changed section. Previously each renderSection
   // call created its own registry (env.mdnUniqueSlug defaulted inside
   // applyAnchors), so identical headings in different sections collided.
-  const slugRegistry = createSlugRegistry();
-
+  // MDN: audit follow-up (Fix 4, review-flash-3 re-review) — the registry is
+  // seeded with the ids ACTUALLY HELD by unchanged sections (reserved-set,
+  // not counters). A re-rendered section therefore cannot emit an id an
+  // unchanged section still holds in the DOM, and a freed id (its only
+  // holder was re-rendered) is immediately reusable — which also keeps ids
+  // STABLE across incremental edits: `["# A", "# B"]` with the body of the
+  // first section edited re-emits `a` (the counter variant bumped it to
+  // `a-1` even though nothing else held `a`). Uniqueness in every
+  // edit-position scenario (edit first/middle/last, delete, rename,
+  // insert) is the invariant; suffix assignment now also matches a full
+  // re-render for the common unchanged-heading cases.
+  const seedIds = [];
+  for (const [sectionId, entry] of previousState) {
+    if (changedIds.has(sectionId)) continue;
+    if (entry && entry.emittedIds) {
+      for (const id of entry.emittedIds) seedIds.push(id);
+    }
+  }
+  const slugRegistry = createSlugRegistry(seedIds);
   const renderPromises = changed.map((update) => {
     // MDN: M4 taskToggle — sections need their document start offset so the
     // checkbox marker offsets are absolute, not section-relative.
@@ -132,7 +173,8 @@ export function applySectionUpdates(
     const sectionStart = section && section.startOffset !== undefined
       ? section.startOffset
       : 0;
-    return renderSection(update.text, presetName, sectionStart, slugRegistry).then((html) => {
+    const emittedIds = [];
+    return renderSection(update.text, presetName, sectionStart, slugRegistry, emittedIds).then((html) => {
       let el = findSectionElement(container, update.sectionId);
       if (!el) {
         el = container.ownerDocument.createElement('div');
@@ -141,13 +183,27 @@ export function applySectionUpdates(
         container.appendChild(el);
       }
       el.innerHTML = html;
-      return { sectionId: update.sectionId, hash: update.hash, html, el };
+      // MDN: Fix 4 — keep the ids this section emitted with its entry so
+      // the next incremental render can reserve exactly them while this
+      // section keeps its DOM node.
+      return {
+        sectionId: update.sectionId,
+        hash: update.hash,
+        html,
+        el,
+        emittedIds,
+      };
     });
   });
 
   return Promise.all(renderPromises).then((results) => {
     for (const r of results) {
-      newState.set(r.sectionId, { hash: r.hash, html: r.html, el: r.el });
+      newState.set(r.sectionId, {
+        hash: r.hash,
+        html: r.html,
+        el: r.el,
+        emittedIds: r.emittedIds,
+      });
     }
     // MDN: keep DOM order identical to the section list (new sections used
     // to be appended at the end, which broke the preview order).

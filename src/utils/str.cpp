@@ -32,6 +32,31 @@ std::wstring utf8ToWide(std::string_view utf8) {
     return out;
 }
 
+bool codePageToUtf8(std::string_view bytes, unsigned int codePage, std::string& out) {
+    if (bytes.empty()) {
+        out.clear();
+        return true;
+    }
+    if (codePage == CP_UTF8) {
+        out = std::string(bytes);
+        return true;
+    }
+    const auto* src = reinterpret_cast<const char*>(bytes.data());
+    const int srcLen = static_cast<int>(bytes.size());
+    const int wideLen =
+        MultiByteToWideChar(static_cast<UINT>(codePage), 0, src, srcLen, nullptr, 0);
+    if (wideLen <= 0) {
+        return false;
+    }
+    std::wstring wide(static_cast<size_t>(wideLen), L'\0');
+    if (MultiByteToWideChar(static_cast<UINT>(codePage), 0, src, srcLen, wide.data(),
+                            wideLen) <= 0) {
+        return false;
+    }
+    out = wideToUtf8(wide);
+    return true;
+}
+
 std::string wideToUtf8(std::wstring_view wide) {
     if (wide.empty()) {
         return {};

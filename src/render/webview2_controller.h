@@ -36,6 +36,29 @@ bool showPrintUI();
 // pending setContent after this.
 void setWebview2PageReadyCallback(std::function<void()> onReady);
 
+// MDN: audit fix 2026-12-28 (P0), renamed 2026-12-28 (review-flash-2, item 1)
+// — fired when the webview became unavailable: the ASYNCHRONOUS part of the
+// init chain failed (environment/controller completion returned a failed
+// HRESULT, the host page failed to load, CreateCoreWebView2Controller failed
+// synchronously) OR a FATAL WebView2 process exited (browser process; render
+// process). Named "failed", not "init failed": a post-boot death is not an
+// init failure. Without this the panel keeps g_webviewReady=true while no
+// webview exists: the fallback surface stops painting and no retry ever
+// happens — an empty panel until N++ restarts (AGENTS.md §10).
+// postBoot is true when the host page had already booted (runtime death of a
+// working preview); the panel uses it to ignore a PRE-boot alarm that lost
+// the race against a successful page load.
+// Runs on the UI thread (WebView2 delivers completions there).
+void setWebview2FailedCallback(
+    std::function<void(const std::string& reason, bool postBoot)> onFailed);
+
+// MDN: audit fix (review-flash-2, item 3) — current lifecycle generation.
+// Async failure notifications carry it (kWebviewUnavailableMsg wParam): a
+// late message from a webview that was already destroyed (panel retry,
+// shutdown) must not tear down the new webview. Incremented by
+// destroyWebview2().
+unsigned webview2LifecycleGeneration();
+
 // Releases the controller/environment (NPPN_SHUTDOWN).
 void destroyWebview2();
 

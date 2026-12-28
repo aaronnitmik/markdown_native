@@ -31,7 +31,7 @@ namespace mn::render {
 
 // MDN: forward declarations within the namespace (handlers reference them).
 void createControllerForPanel();
-void webview2PageReady();
+void webview2PageReady(unsigned issued);
 HWND previewWindowHandle();
 std::wstring hostPageDirectory();
 bool panelDarkTheme();
@@ -57,16 +57,27 @@ ComPtr<ICoreWebView2> g_webview;
 // creation are ASYNCHRONOUS: a completion callback can arrive after the panel
 // was torn down (NPPN_SHUTDOWN → destroyWebview2) and would otherwise write
 // stale state into the globals (or navigate a dead HWND). Every async issue
-// captures the current generation; destroyWebview2() bumps it; a completed
-// handler from a stale generation only logs and returns. All WebView2
-// callbacks arrive on the UI thread that created the environment, so a plain
-// counter has no data race.
+// captures the generation AT REGISTRATION and destroyWebview2() bumps it; a
+// callback from a stale generation only logs and returns.
+// MDN: audit fix (review-flash-2, items 3/5) — the per-attempt callbacks
+// (environment/controller completion) and the per-webview event handlers
+// (WebMessageReceived, NavigationCompleted, ProcessFailed) capture `issued`
+// at registration; reading a global that a newer attempt overwrote let the
+// FIRST attempt's completion pass as "current". All WebView2 callbacks arrive
+// on the UI thread that created the environment, so a plain counter has no
+// data race.
 unsigned g_lifecycleGeneration = 0;
-unsigned g_environmentIssuedGeneration = 0;
-unsigned g_controllerIssuedGeneration = 0;
 
 // JS→C++ message handler (set by preview_panel.cpp).
 std::function<void(const std::string&)> g_messageHandler;
+
+// MDN: audit fix (review-flash-2, items 1-2) — panel notification that the
+// webview is unavailable (asynchronous init failure or a fatal process
+// exit). The bool (postBoot) tells the panel whether the page had booted when
+// the failure fired: a stale PRE-boot alarm is ignored if the page booted
+// meanwhile, a post-boot death always tears the webview down. See
+// setWebview2FailedCallback in the header.
+std::function<void(const std::string& reason, bool postBoot)> g_webviewFailedCallback;
 
 // MDN: backlog P1.10 — the ONLY URIs the preview WebView2 may load: the host
 // page itself (navigation lock) and files inside the preview directory
@@ -74,6 +85,28 @@ std::function<void(const std::string&)> g_messageHandler;
 // dir before the first Navigate.
 std::wstring g_internalPageUri;
 std::wstring g_internalDirUri;
+
+// MDN: audit fix 2026-12-28 (P0) — true once the host page booted in the
+// CURRENT lifecycle (webview2PageReady fired). ProcessFailed reports it to
+// the panel (post-boot flag) and destroyWebview2() clears it BEFORE closing
+// the controller.
+bool g_webviewReadyGlobal = false;
+
+// MDN: audit fix (review-flash-2, items 1-2) — notifies the panel that the
+// webview is unavailable: the asynchronous init chain died (environment/
+// controller completion failed, the host page failed to navigate, the
+// controller could not be created) or a fatal process exited. Guarded by
+// try/catch: this runs inside a WebView2 COM callback where an escaping
+// exception would cross the COM boundary.
+void notifyWebviewFailed(const std::string& reason, bool postBoot) {
+    try {
+        if (g_webviewFailedCallback) {
+            g_webviewFailedCallback(reason, postBoot);
+        }
+    } catch (...) {
+        utils::Log::error("webview-failed callback threw - swallowed");
+    }
+}
 
 // MDN: audit fix #2 (early ready) — navigationId of the host page Navigate()
 // call, recorded by the NavigationStarting handler; NavigationCompleted for
@@ -146,6 +179,12 @@ std::string takeComString(LPWSTR value) {
 class EnvironmentCompletedHandler final
     : public ICoreWebView2CreateCoreWebView2EnvironmentCompletedHandler {
 public:
+    // MDN: audit fix (review-flash-2, item 3) — the generation is captured
+    // when the environment creation is ISSUED (initWebview2), not read from
+    // the global at completion time: a newer attempt could overwrite the
+    // global while this completion is still in flight.
+    void setIssuedGeneration(unsigned generation) { m_issuedGeneration = generation; }
+
     HRESULT STDMETHODCALLTYPE QueryInterface(REFIID riid, void** ppv) override {
         if (ppv == nullptr) return E_POINTER;
         if (riid == __uuidof(IUnknown) ||
@@ -160,28 +199,43 @@ public:
     ULONG STDMETHODCALLTYPE Release() override { return 1; }
 
     HRESULT STDMETHODCALLTYPE Invoke(HRESULT errorCode, ICoreWebView2Environment* env) override {
-        g_environmentInitPending = false;
-        if (g_lifecycleGeneration != g_environmentIssuedGeneration) {
+        if (g_lifecycleGeneration != m_issuedGeneration) {
             // MDN: audit fix — the panel was destroyed while the environment
             // was being created; do not resurrect any global state.
             utils::Log::info("WebView2 environment completed for a stale generation - ignored");
             return S_OK;
         }
+        // MDN: audit fix 2026-12-28 — reset the in-flight flag only AFTER the
+        // generation check: a stale callback resetting it early let a second
+        // init start a duplicate environment while the first was still being
+        // created (two controllers on one HWND, the first leaked).
+        g_environmentInitPending = false;
         if (FAILED(errorCode) || env == nullptr) {
-            utils::Log::error("WebView2 environment creation failed (hr=" +
-                              std::to_string(static_cast<long>(errorCode)) + ")");
+            const std::string reason =
+                "WebView2 environment creation failed (hr=" +
+                std::to_string(static_cast<long>(errorCode)) + ")";
+            utils::Log::error(reason);
+            notifyWebviewFailed(reason, false);
             return S_OK;
         }
         g_environment = env;
         createControllerForPanel();
         return S_OK;
     }
+
+private:
+    unsigned m_issuedGeneration = 0;
 };
 
 // MDN: controller completed → wire events, navigate.
 class ControllerCompletedHandler final
     : public ICoreWebView2CreateCoreWebView2ControllerCompletedHandler {
 public:
+    // MDN: audit fix (review-flash-2, item 3) — same as the environment
+    // handler: the generation is captured when the controller creation is
+    // ISSUED (createControllerForPanel).
+    void setIssuedGeneration(unsigned generation) { m_issuedGeneration = generation; }
+
     HRESULT STDMETHODCALLTYPE QueryInterface(REFIID riid, void** ppv) override {
         if (ppv == nullptr) return E_POINTER;
         if (riid == __uuidof(IUnknown) ||
@@ -196,7 +250,7 @@ public:
     ULONG STDMETHODCALLTYPE Release() override { return 1; }
 
     HRESULT STDMETHODCALLTYPE Invoke(HRESULT errorCode, ICoreWebView2Controller* controller) override {
-        if (g_lifecycleGeneration != g_controllerIssuedGeneration) {
+        if (g_lifecycleGeneration != m_issuedGeneration) {
             // MDN: audit fix — stale controller (panel destroyed while the
             // controller was being created). Close the orphan so it releases
             // its browser process and touch nothing else.
@@ -207,16 +261,27 @@ public:
             return S_OK;
         }
         if (FAILED(errorCode) || controller == nullptr) {
-            utils::Log::error("WebView2 controller creation failed (hr=" +
-                              std::to_string(static_cast<long>(errorCode)) + ")");
+            const std::string reason =
+                "WebView2 controller creation failed (hr=" +
+                std::to_string(static_cast<long>(errorCode)) + ")";
+            utils::Log::error(reason);
+            notifyWebviewFailed(reason, false);
             return S_OK;
         }
         g_controller = controller;
         controller->get_CoreWebView2(&g_webview);
         if (g_webview == nullptr) {
             utils::Log::error("get_CoreWebView2 returned null");
+            notifyWebviewFailed("get_CoreWebView2 returned null", false);
             return S_OK;
         }
+
+        // MDN: audit fix (review-flash-2, items 3/5) — generation token for
+        // the per-webview event handlers registered below (WebMessageReceived,
+        // NavigationCompleted, ProcessFailed): a late event from a previous
+        // webview incarnation must not fire the page-ready callback or tear
+        // down the CURRENT attempt.
+        const unsigned issued = g_lifecycleGeneration;
 
         // Register the WebMessageReceived handler.
         // MDN: the JS side posts STRINGS (JSON.stringify'd objects) via
@@ -226,10 +291,17 @@ public:
         // backslashes), which broke the naive substring parsing downstream.
         // TryGetWebMessageAsString returns the string as-is; fall back to
         // the JSON form only when the message is not a string.
+        // MDN: audit fix (review-flash-2, item 5) — capture the generation
+        // at registration: a late message from a previous webview
+        // incarnation must not feed the CURRENT panel/pipeline state.
         EventRegistrationToken token{};
         g_webview->add_WebMessageReceived(
             Microsoft::WRL::Callback<ICoreWebView2WebMessageReceivedEventHandler>(
-                [](ICoreWebView2*, ICoreWebView2WebMessageReceivedEventArgs* args) -> HRESULT {
+                [issued](ICoreWebView2*, ICoreWebView2WebMessageReceivedEventArgs* args) -> HRESULT {
+                    if (issued != g_lifecycleGeneration) {
+                        utils::Log::info("WebMessageReceived for a stale generation - ignored");
+                        return S_OK;
+                    }
                     LPWSTR str = nullptr;
                     if (SUCCEEDED(args->TryGetWebMessageAsString(&str)) && str != nullptr) {
                         if (g_messageHandler) {
@@ -475,13 +547,43 @@ public:
         // the navigationId of the internal host page; NavigationCompleted
         // only boots the pipeline for THAT navigation (NavigationCompleted
         // exposes no URI — the id is the join key).
+        // MDN: audit fix (review-flash-2, item 5) — generation captured at
+        // registration; a delayed completion after destroy/retry (or from a
+        // previous webview) must not boot the pipeline of the current one.
+        // MDN: audit fix (review-flash-2, item 2) — a FAILED host-page load
+        // (missing/broken resources/preview/index.html) used to be log-only:
+        // the panel kept g_webviewReady=true and stayed blank with no retry.
+        // Only the RECORDED host-page navigation is escalated — a cancelled
+        // navigation (blocked link, about:blank) also completes with
+        // isSuccess=FALSE and must not tear down a working preview.
         EventRegistrationToken navCompletedToken{};
         g_webview->add_NavigationCompleted(
             Microsoft::WRL::Callback<ICoreWebView2NavigationCompletedEventHandler>(
-                [](ICoreWebView2*, ICoreWebView2NavigationCompletedEventArgs* args) -> HRESULT {
+                [issued](ICoreWebView2*, ICoreWebView2NavigationCompletedEventArgs* args) -> HRESULT {
+                    if (issued != g_lifecycleGeneration) {
+                        utils::Log::info("NavigationCompleted for a stale generation - ignored");
+                        return S_OK;
+                    }
                     BOOL isSuccess = FALSE;
                     if (SUCCEEDED(args->get_IsSuccess(&isSuccess)) && !isSuccess) {
-                        utils::Log::error("preview host page navigation failed");
+                        UINT64 failedNavId = 0;
+                        const bool hostNav =
+                            SUCCEEDED(args->get_NavigationId(&failedNavId)) &&
+                            failedNavId != 0 && failedNavId == g_hostPageNavId;
+                        COREWEBVIEW2_WEB_ERROR_STATUS errorStatus =
+                            COREWEBVIEW2_WEB_ERROR_STATUS_UNKNOWN;
+                        args->get_WebErrorStatus(&errorStatus);
+                        const std::string reason =
+                            "WebView2 host page failed to load (webErrorStatus=" +
+                            std::to_string(static_cast<int>(errorStatus)) + ")";
+                        if (hostNav) {
+                            utils::Log::error(reason);
+                            notifyWebviewFailed(reason, false);
+                        } else {
+                            // about:blank or a cancelled navigation (blocked
+                            // link): not the host page boot — log only.
+                            utils::Log::info("navigation failed (non-host, ignored): " + reason);
+                        }
                         return S_OK;
                     }
                     UINT64 navId = 0;
@@ -498,11 +600,83 @@ public:
                         // the host page boot; never mark the core ready.
                         return S_OK;
                     }
-                    webview2PageReady();
+                    webview2PageReady(issued);
                     return S_OK;
                 })
             .Get(),
             &navCompletedToken);
+
+        // MDN: audit fix 2026-12-28 (P0) — ProcessFailed fires for browser/
+        // renderer/GPU crashes (COREWEBVIEW2_PROCESS_FAILED_KIND_*). A fatal
+        // failure must not leave a "ready" panel with a dead webview: it
+        // reaches the panel through notifyWebviewFailed (→
+        // kWebviewUnavailableMsg), which tears the dead webview down and
+        // shows the fallback; the next toggle retries.
+        // MDN: audit fix (review-flash-2, items 3/4/6) — policy:
+        //  - FATAL (escalate both pre- and post-boot): BROWSER_PROCESS_EXITED
+        //    (the whole browser is gone) and RENDER_PROCESS_EXITED (the main
+        //    renderer died; the preview cannot recover on its own). Post-boot
+        //    a browser exit is a "webview died" — same channel; the panel
+        //    resets its ready flags and the next toggle retries.
+        //  - NON-FATAL (log only, never escalate): GPU_PROCESS_EXITED,
+        //    UTILITY_PROCESS_EXITED, SANDBOX_HELPER_PROCESS_EXITED, PPAPI_*,
+        //    FRAME_RENDER_PROCESS_EXITED (a subframe renderer, not the main
+        //    one), RENDER_PROCESS_UNRESPONSIVE (WebView2 recovers/reloads),
+        //    UNKNOWN. ICoreWebView2ProcessFailedEventArgs exposes no frame
+        //    info, so the kind is the only discriminator: RENDER_PROCESS_EXITED
+        //    is the main-frame kind and FRAME_RENDER_PROCESS_EXITED the
+        //    subframe kind — hence the latter stays log-only.
+        //  - The generation is captured at REGISTRATION (not read at Invoke):
+        //    a ProcessFailed delivered for an old webview must not notify
+        //    about / tear down the current attempt.
+        EventRegistrationToken processFailedToken{};
+        g_webview->add_ProcessFailed(
+            Microsoft::WRL::Callback<ICoreWebView2ProcessFailedEventHandler>(
+                [issued](ICoreWebView2*, ICoreWebView2ProcessFailedEventArgs* args) -> HRESULT {
+                    if (issued != g_lifecycleGeneration) {
+                        utils::Log::info("ProcessFailed for a stale generation - ignored");
+                        return S_OK;
+                    }
+                    COREWEBVIEW2_PROCESS_FAILED_KIND kind =
+                        COREWEBVIEW2_PROCESS_FAILED_KIND_UNKNOWN_PROCESS_EXITED;
+                    if (FAILED(args->get_ProcessFailedKind(&kind))) {
+                        kind = COREWEBVIEW2_PROCESS_FAILED_KIND_UNKNOWN_PROCESS_EXITED;
+                    }
+                    const std::string reason =
+                        "WebView2 process failed (kind=" +
+                        std::to_string(static_cast<int>(kind)) + ")";
+                    utils::Log::error(reason);
+                    bool fatal = false;
+                    // MDN: audit fix (review-flash-2, item 4) — the panel
+                    // fallback names the fatal failure in plain words: a
+                    // post-boot browser exit is a "webview died".
+                    const char* fatalReason = "WebView2 process failed";
+                    switch (kind) {
+                    case COREWEBVIEW2_PROCESS_FAILED_KIND_BROWSER_PROCESS_EXITED:
+                        fatalReason = "WebView2 browser process exited";
+                        fatal = true;
+                        break;
+                    case COREWEBVIEW2_PROCESS_FAILED_KIND_RENDER_PROCESS_EXITED:
+                        fatalReason = "WebView2 renderer process exited";
+                        fatal = true;
+                        break;
+                    default:
+                        break;
+                    }
+                    if (!fatal) {
+                        // Non-fatal kinds: log only in BOTH pre- and post-boot
+                        // (see the policy comment above).
+                        return S_OK;
+                    }
+                    // The panel callback posts kWebviewUnavailableMsg with
+                    // wParam = current generation (== issued, checked above)
+                    // and lParam = postBoot; it ignores a PRE-boot alarm that
+                    // lost the race against a successful page load.
+                    notifyWebviewFailed(fatalReason, g_webviewReadyGlobal);
+                    return S_OK;
+                })
+            .Get(),
+            &processFailedToken);
 
         // Navigate to the host page. Theme arrives via WebMessage after boot
         // (no query string: file:// URLs with a query may fail to resolve).
@@ -524,6 +698,11 @@ public:
         utils::Log::info("WebView2 controller created; navigating to host page");
         return S_OK;
     }
+
+private:
+    // MDN: audit fix (review-flash-2, item 3) — generation captured when the
+    // controller creation was issued (set by createControllerForPanel).
+    unsigned m_issuedGeneration = 0;
 };
 
 EnvironmentCompletedHandler g_environmentHandler;
@@ -538,7 +717,17 @@ std::function<void()> g_pageReadyCallback;
 } // namespace
 
 // MDN: called from the NavigationCompleted handler — the JS core is booted.
-void webview2PageReady() {
+// MDN: audit fix (review-flash-2, item 5) — the completed navigation carries
+// the generation it was registered with: a late completion from a previous
+// webview incarnation must not boot the pipeline of the current one.
+void webview2PageReady(unsigned issued) {
+    if (issued != g_lifecycleGeneration) {
+        utils::Log::info("page ready for a stale generation - ignored");
+        return;
+    }
+    // MDN: audit fix 2026-12-28 — record boot state for ProcessFailed
+    // triage (init failure vs runtime crash of a working preview).
+    g_webviewReadyGlobal = true;
     if (g_pageReadyCallback) {
         g_pageReadyCallback();
     }
@@ -554,17 +743,43 @@ void setPanelHandleForController(HWND handle, std::wstring hostDir, bool darkThe
     g_panelDark = darkTheme;
 }
 
+void setWebview2FailedCallback(
+    std::function<void(const std::string& reason, bool postBoot)> onFailed) {
+    g_webviewFailedCallback = std::move(onFailed);
+}
+
+unsigned webview2LifecycleGeneration() {
+    return g_lifecycleGeneration;
+}
+
 void createControllerForPanel() {
     HWND parent = previewWindowHandle();
     if (parent == nullptr || g_environment == nullptr) {
-        utils::Log::error("controller creation requested without environment/panel");
+        // MDN: audit fix (review-flash-2, item 1) — this early return was
+        // log-only: the panel stayed "ready" forever with no webview.
+        const std::string reason =
+            "WebView2 controller creation skipped (no panel/environment)";
+        utils::Log::error(reason);
+        notifyWebviewFailed(reason, false);
         return;
     }
-    g_controllerIssuedGeneration = g_lifecycleGeneration;
+    // MDN: audit fix (review-flash-2, item 3) — capture the generation when
+    // the controller creation is ISSUED; the completion handler compares it
+    // against the global instead of trusting a global it did not capture.
+    const unsigned issued = g_lifecycleGeneration;
+    g_controllerHandler.setIssuedGeneration(issued);
     const HRESULT hr = g_environment->CreateCoreWebView2Controller(
         parent, &g_controllerHandler);
     if (FAILED(hr)) {
-        utils::Log::error("CreateCoreWebView2Controller failed");
+        // MDN: audit fix (review-flash-2, item 1) — SYNCHRONOUS failure: the
+        // completion handler will never fire, so notify from here; the panel
+        // drops out of the "ready" state and can retry on the next toggle
+        // instead of staying blank until an N++ restart.
+        const std::string reason =
+            "WebView2 controller creation failed (hr=" +
+            std::to_string(static_cast<long>(hr)) + ")";
+        utils::Log::error(reason);
+        notifyWebviewFailed(reason, false);
     }
 }
 
@@ -595,7 +810,8 @@ bool initWebview2(HWND /*parent*/, bool darkTheme, std::function<void(const std:
     CreateDirectoryW(npp::pluginConfigDir().c_str(), nullptr);
     CreateDirectoryW(userDataFolder.c_str(), nullptr);
     g_environmentInitPending = true;
-    g_environmentIssuedGeneration = g_lifecycleGeneration;
+    // MDN: audit fix (review-flash-2, item 3) — capture at issue time.
+    g_environmentHandler.setIssuedGeneration(g_lifecycleGeneration);
     const HRESULT hr = g_createEnvironment(nullptr, userDataFolder.c_str(), nullptr, &g_environmentHandler);
     if (FAILED(hr)) {
         g_environmentInitPending = false;
@@ -671,6 +887,11 @@ void destroyWebview2() {
     // a stale environment/controller handler arriving after this point must
     // not write into the (about-to-be-cleared) globals.
     ++g_lifecycleGeneration;
+    // MDN: audit fix (review-flash-2, item 3) — clear the boot flag BEFORE
+    // closing the controller: a ProcessFailed raised while the webview is
+    // being closed must not be mistaken for a post-boot death of the next
+    // incarnation.
+    g_webviewReadyGlobal = false;
     if (g_controller != nullptr) {
         g_controller->Close();
         g_controller.Reset();
@@ -680,6 +901,10 @@ void destroyWebview2() {
     g_environmentInitPending = false;
     g_panelHandle = nullptr;
     g_messageHandler = nullptr;
+    // MDN: audit fix (review-flash-2, minor) — symmetry with g_messageHandler:
+    // no callback from the destroyed incarnation may outlive it.
+    g_webviewFailedCallback = nullptr;
+    g_pageReadyCallback = nullptr;
     g_internalPageUri.clear();
     g_internalDirUri.clear();
     g_hostPageNavId = 0;
@@ -703,6 +928,8 @@ void resizeWebview2(int, int) {}
 void postJsonToPreview(const std::string&) {}
 bool isWebview2Ready() { return false; }
 bool showPrintUI() { return false; }
+void setWebview2FailedCallback(std::function<void(const std::string&, bool)>) {}
+unsigned webview2LifecycleGeneration() { return 0; }
 void setWebview2PageReadyCallback(std::function<void()>) {}
 void destroyWebview2() {}
 void setPanelHandleForController(HWND, std::wstring, bool) {}

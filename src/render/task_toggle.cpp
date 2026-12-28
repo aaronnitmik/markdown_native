@@ -350,4 +350,16 @@ bool parseTaskToggleMessage(std::string_view json, std::uint64_t& outOffset,
     return true;
 }
 
+bool isValidTaskMarkerRange(std::uint64_t offset, std::uint64_t documentLength) {
+    // Written as subtraction on purpose: `offset + 2 >= length` overflows
+    // for offset near UINT64_MAX (e.g. UINT64_MAX-1 wraps to 0 and passes),
+    // letting a forged offset reach the edit layer (audit 2026-12-28).
+    return offset <= documentLength && documentLength - offset >= 3;
+}
+
+bool isTaskMarkerTriple(char openBracket, char state, char closeBracket) {
+    return openBracket == '[' && closeBracket == ']' &&
+           (state == ' ' || state == 'x' || state == 'X');
+}
+
 } // namespace mn::render

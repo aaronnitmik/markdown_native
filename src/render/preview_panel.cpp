@@ -29,6 +29,15 @@ constexpr wchar_t kPanelTitle[] = L"MarkdownNative Preview";
 // MDN: backlog P1.4 — deferred Print runs from the panel's message pump, not
 // inside the WebView2 WebMessageReceived callback.
 constexpr UINT kRunPrintMsg = WM_APP + 0x51;
+// MDN: audit fix 2026-12-28, renamed (review-flash-2, item 1) — the
+// controller layer reports that the webview became unavailable (asynchronous
+// init failure OR a fatal process exit, e.g. the browser process died) through
+// the panel's message pump, not from inside the COM callback: the callback
+// re-enters panel state while the WebView2 dispatch is still on the stack.
+// wParam = lifecycle generation of the failed webview (a stale message from an
+// already-destroyed incarnation is ignored); lParam = 1 when the host page had
+// booted (post-boot death), 0 for a pre-boot failure.
+constexpr UINT kWebviewUnavailableMsg = WM_APP + 0x52;
 
 HWND g_panel = nullptr;
 bool g_visible = false;
@@ -40,6 +49,14 @@ bool g_webviewReady = false;
 bool g_pageReady = false;
 std::wstring g_pendingExportPath; // save-dialog path of the in-flight export
 bool g_printPending = false;      // Print clicked before the page was ready
+// MDN: audit fix 2026-12-28 (P0), extended (review-flash-2, items 1/3) —
+// reason of the last webview unavailability, shown on the fallback surface.
+// Empty when the webview never failed. g_unavailableGeneration remembers which
+// lifecycle the reason belongs to: a stale message must not overwrite the
+// diagnostic of the current attempt.
+std::string g_initFailReason;
+std::string g_unavailableReason;
+unsigned g_unavailableGeneration = 0;
 
 // MDN: asks the preview core to build the export document. The file is written
 // when the matching exportHtml message arrives (onPreviewMessage).
@@ -64,10 +81,26 @@ void paintFallback(HDC hdc, const RECT& rc) {
     const RECT textRect{rc.left + 16, rc.top + 12, rc.right - 16, rc.bottom - 12};
     // MDN: DrawTextW needs a mutable LPRECT; our copy is local, const removed.
     RECT mutableTextRect = textRect;
-    DrawTextW(hdc,
-              L"MarkdownNative preview\r\n"
-              L"WebView2 unavailable - check runtime installation",
-              -1, &mutableTextRect, DT_LEFT | DT_TOP | DT_NOPREFIX);
+    // MDN: audit fix 2026-12-28 (P0) — when the ASYNCHRONOUS init failed
+    // (g_webviewReady was true, then a completion callback errored), show
+    // the captured reason instead of the generic loader hint.
+    // MDN: audit fix (review-flash-2, minor) — DT_WORDBREAK | DT_EDITCONTROL:
+    // a long Reason (HRESULT text, web error) wraps inside the panel width
+    // instead of being clipped at its right edge.
+    if (!g_initFailReason.empty()) {
+        const std::wstring wideReason = utils::utf8ToWide(g_initFailReason);
+        std::wstring text = L"MarkdownNative preview\r\n";
+        text += wideReason;
+        text += L"\r\nThe preview will retry on the next panel toggle.";
+        DrawTextW(hdc, text.c_str(), -1, &mutableTextRect,
+                  DT_LEFT | DT_TOP | DT_NOPREFIX | DT_WORDBREAK | DT_EDITCONTROL);
+    } else {
+        DrawTextW(hdc,
+                  L"MarkdownNative preview\r\n"
+                  L"WebView2 unavailable - check runtime installation",
+                  -1, &mutableTextRect,
+                  DT_LEFT | DT_TOP | DT_NOPREFIX | DT_WORDBREAK | DT_EDITCONTROL);
+    }
 }
 
 // MDN: JSON messages from the preview core. M2: scroll sync
@@ -204,12 +237,36 @@ void onPreviewMessage(const std::string& json) {
 void tryInitWebview2() {
 #ifdef MDN_HAS_WEBVIEW2
     if (g_webviewReady) return;
+    // MDN: audit fix 2026-12-28 — a fresh init attempt clears the stale
+    // failure reason so the fallback surface does not show an old error
+    // after a successful retry.
+    g_initFailReason.clear();
     if (loadWebView2Loader() != LoaderResult::Ok) {
         utils::Log::warn("WebView2 loader unavailable - fallback surface shown");
         return;
     }
     // MDN: host page = <pluginDir>\preview\index.html (deployed by dev_install).
     setPanelHandleForController(g_panel, pluginDllDirectory() + L"\\preview", g_dark);
+    // MDN: audit fix 2026-12-28 (P0), extended (review-flash-2, items 1-3) —
+    // webview unavailability (async init failure, failed host-page load or a
+    // fatal process exit) must reach the panel: without this, g_webviewReady
+    // stayed true after the synchronous return of initWebview2 while no
+    // webview ever existed, the fallback surface stopped painting and no
+    // retry happened — an empty panel until N++ restart (AGENTS.md §10). The
+    // callback marshals to the panel's own pump via kWebviewUnavailableMsg
+    // with the lifecycle generation in wParam and postBoot in lParam.
+    setWebview2FailedCallback([](const std::string& reason, bool postBoot) {
+        // Capture the reason for the fallback surface BEFORE marshaling:
+        // PostMessage carries no payload.
+        g_unavailableReason = reason;
+        g_unavailableGeneration = webview2LifecycleGeneration();
+        if (g_panel == nullptr) {
+            utils::Log::error("WebView2 unavailable (no panel): " + reason);
+            return;
+        }
+        PostMessageW(g_panel, kWebviewUnavailableMsg,
+                     static_cast<WPARAM>(g_unavailableGeneration), postBoot ? 1 : 0);
+    });
     // MDN: content held before the page boots flushes through this callback
     // (NavigationCompleted → contentPipelineOnPageReady).
     setWebview2PageReadyCallback([] {
@@ -250,6 +307,41 @@ LRESULT CALLBACK panelWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam)
         EndPaint(hwnd, &ps);
         return 0;
     }
+    case kWebviewUnavailableMsg: {
+        // MDN: audit fix (review-flash-2, items 1-5) — the webview is gone
+        // (init failed, host page failed to load, or a fatal process exited).
+        // wParam = lifecycle generation the failure belongs to: a late
+        // message from a webview that was already destroyed (panel retry,
+        // shutdown) must not tear down the CURRENT webview.
+        const unsigned generation = static_cast<unsigned>(wParam);
+        const bool postBoot = lParam != 0;
+        if (generation != webview2LifecycleGeneration() ||
+            generation != g_unavailableGeneration) {
+            utils::Log::info("WebView2 unavailable message from a stale generation - ignored");
+            return 0;
+        }
+        // A PRE-boot alarm can lose the race against a successful page load:
+        // if the page booted meanwhile, the preview works — keep it.
+        if (!postBoot && g_pageReady) {
+            utils::Log::info("WebView2 unavailable alarm superseded by a booted page - ignored");
+            return 0;
+        }
+        // Tear the dead webview down (a stale WebView2 HWND could cover the
+        // fallback surface); destroyWebview2() bumps the lifecycle generation,
+        // so duplicate notifications for the same failure are ignored above.
+        destroyWebview2();
+        g_webviewReady = false;
+        g_pageReady = false;
+        // MDN: audit fix (review-flash-2, item 5) — the content pipeline
+        // caches the same page-ready state (and arranges the re-push of the
+        // current document on the next boot); reset it together with the
+        // panel flags, or the retried page would never receive content.
+        contentPipelineOnWebviewFailed();
+        g_initFailReason = g_unavailableReason;
+        utils::Log::error("WebView2 unavailable - panel falling back");
+        InvalidateRect(hwnd, nullptr, TRUE);
+        return 0;
+    }
     case WM_ERASEBKGND:
         return 1; // painting covers everything
     case WM_SIZE:
@@ -268,6 +360,7 @@ LRESULT CALLBACK panelWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam)
         destroyWebview2();
         g_webviewReady = false;
         g_pageReady = false;
+        g_initFailReason.clear();
         g_pendingExportPath.clear();
         g_printPending = false;
         g_panel = nullptr;
@@ -333,6 +426,19 @@ void showPanel(bool show) {
     }
     if (g_panel == nullptr) {
         return;
+    }
+    // MDN: audit fix 2026-12-28 (review follow-up) — retry a failed WebView2
+    // init on the next panel SHOW. tryInitWebview2 bails out when
+    // g_webviewReady is set, so the failed attempt's leftovers (a webview
+    // that exists but never booted after a pre-boot ProcessFailed, or the
+    // fallback surface after an env/controller failure) would otherwise
+    // survive until an N++ restart — the fallback text promised a retry
+    // that never happened. destroyWebview2() releases the half-dead objects
+    // and bumps the lifecycle generation so stale completions are ignored.
+    if (show && !g_webviewReady) {
+        destroyWebview2();
+        tryInitWebview2();
+        InvalidateRect(g_panel, nullptr, TRUE);
     }
     npp::nppSend(show ? NPPM_DMMSHOW : NPPM_DMMHIDE, 0, reinterpret_cast<LPARAM>(g_panel));
     g_visible = show;
@@ -444,6 +550,12 @@ bool printPreview() {
 // pending setContent flushed): release an export request that arrived earlier.
 void previewPanelOnPageReady() {
     g_pageReady = true;
+    // MDN: audit fix (review-flash-2, item 6) — the page booted, so the
+    // webview IS available: restore the "ready" flag even if a PRE-boot
+    // ProcessFailed alarm (e.g. a renderer restart during navigation) had
+    // reached the panel first. Symmetry with the handler above: the panel
+    // must not stay in fallback while the page is alive.
+    g_webviewReady = true;
     // MDN: audit fix (theme) — dark mode may be enabled BEFORE the host page
     // boots; applyDarkMode skipped the setTheme message in that window, so
     // the preview stayed light while N++ was dark. The page booted with the

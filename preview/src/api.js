@@ -3,10 +3,17 @@
 // WebMessageReceived. Field versions are mandatory: bump on any change.
 //
 // C++→JS: init(settings), setContent{text, filePath, preset, theme, cursor},
-//         editorScrolled{sectionIdx, posInSection}, setTheme, requestExport
+//         editorScrolled{sectionIdx, posInSection}, setTheme, requestExport,
+//         showNotice{text, kind} — replaces the rendered sections with one
+//         plain notice (e.g. kind "encoding": the active buffer is not UTF-8,
+//         so it cannot be previewed without desyncing source offsets). Not a
+//         document render: the host sends it instead of setContent.
 // JS→C++: sectionsChanged{sections, toc, previewStats},
 //         previewScrolled{sectionIdx, posInSection}, taskToggle{offset, checked},
 //         selectionMapped{start, end}, linkClick{url}, exportHtml{html}
+//         renderError{message} — a failed render reports the exception to
+//         the host log (sent inline from main.js pumpRenders; kept here so
+//         the schema stays the single source of truth).
 //
 // Offsets are in source coordinates (UTF-8 byte positions in the editor).
 
@@ -34,6 +41,14 @@ export const hostMessages = {
   }),
   setTheme: (theme) => ({ type: 'setTheme', v: PROTOCOL_VERSION, theme }),
   requestExport: () => ({ type: 'requestExport', v: PROTOCOL_VERSION }),
+  // MDN: Fix 5 (review-ergo-5 blocker 2) — dedicated notice channel; the
+  // preview clears its sections and shows `text` in one .mdn-notice element.
+  showNotice: (text, kind) => ({
+    type: 'showNotice',
+    v: PROTOCOL_VERSION,
+    text,
+    kind,
+  }),
 };
 
 // MDN: constructors for JS→C++ messages (core → host).
@@ -65,6 +80,11 @@ export const coreMessages = {
   }),
   linkClick: (url) => ({ type: 'linkClick', v: PROTOCOL_VERSION, url }),
   exportHtml: (html) => ({ type: 'exportHtml', v: PROTOCOL_VERSION, html }),
+  renderError: (message) => ({
+    type: 'renderError',
+    v: PROTOCOL_VERSION,
+    message,
+  }),
 };
 
 // MDN: message validation — reject anything with a mismatched version.

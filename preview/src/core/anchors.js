@@ -16,13 +16,24 @@ export function slugify(text) {
 // MDN: unique-slug registry per document render (StackEdit kept it per file
 // via sectionUtils; sections render independently so the registry must be
 // passed across renders by the pipeline — we expose a factory).
-export function createSlugRegistry() {
-  const seen = new Map();
+// MDN: audit follow-up (Fix 4, review-flash-3 re-review) — the registry is a
+// RESERVED-ID SET, not a counter map. `uniqueSlug` picks the first free
+// candidate `base`, `base-1`, `base-2`, … (checking the ACTUAL ids already
+// reserved, not a per-base count) and immediately reserves the winner. The
+// counter variant produced duplicate ids on documents like
+// `# Dup / # Dup / # Dup 1`: slugify("Dup 1") === "dup-1" already collides
+// with the suffix handed to the second `# Dup`, and a counter cannot see
+// that. With a reserved set the same document yields dup, dup-1, dup-1-1.
+export function createSlugRegistry(seedIds = null) {
+  const reserved = new Set(seedIds || []);
   return function uniqueSlug(text) {
     const base = slugify(text);
-    const count = seen.get(base) || 0;
-    seen.set(base, count + 1);
-    return count === 0 ? base : `${base}-${count}`;
+    let slug = base;
+    for (let n = 1; reserved.has(slug); n += 1) {
+      slug = `${base}-${n}`;
+    }
+    reserved.add(slug);
+    return slug;
   };
 }
 

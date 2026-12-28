@@ -7,6 +7,7 @@
 import MarkdownIt from 'markdown-it';
 import { applyTasklist } from './tasklist.js';
 import { applyAnchors } from './anchors.js';
+import { applyTables } from './tables.js';
 
 // MDN: markdown-it instances per preset (cached). StackEdit used a single
 // instance; we keep one per preset so per-file presets work in parallel.
@@ -100,6 +101,9 @@ export async function createMarkdownIt(presetName) {
   if (extensions.anchors) {
     applyAnchors(md);
   }
+  // MDN: table tweaks (wrapper + align attrs) apply to every preset that
+  // enables the table rule — StackEdit applies them document-wide.
+  applyTables(md);
 
   const plugins = presetPlugins[presetName] || [];
   if (plugins.length) {

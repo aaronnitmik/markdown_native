@@ -25,8 +25,9 @@ const ALLOWED_ATTRS = new Set([
   'datetime', 'disabled', 'href', 'id', 'lang', 'rowspan', 'span', 'src',
   'start', 'summary', 'title', 'type', 'value', 'data-line', 'data-mdn-section',
   // MDN: M4 taskToggle — the checkbox ordinal + source state ride on the
-  // input element; main.js maps them back to a source byte offset on click.
-  'data-mdn-task-index', 'data-mdn-task-marked',
+  // input element together with the render-time document byte offset of
+  // the marker (audit fix 2026-12-28, Ergo P1-1); main.js posts it on click.
+  'data-mdn-task-index', 'data-mdn-task-marked', 'data-mdn-task-offset',
 ]);
 
 const URL_ATTRS = new Set(['href', 'src']);

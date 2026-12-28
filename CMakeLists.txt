@@ -74,6 +74,7 @@ add_library(MarkdownNative SHARED
     src/render/link_click.cpp
     src/render/preview_panel.cpp
     src/render/scroll_sync.cpp
+    src/render/show_notice.cpp
     src/render/task_toggle.cpp
     src/render/task_toggle_command.cpp
     src/render/webview2_controller.cpp
@@ -184,8 +185,10 @@ add_library(mdn_core STATIC
     src/edit/table_format.cpp
     src/render/export_html.cpp
     src/render/link_click.cpp
+    src/render/show_notice.cpp
     src/render/task_toggle.cpp)
 target_include_directories(mdn_core PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/src)
+target_include_directories(mdn_core PUBLIC ${MDN_NPP_INCLUDE_DIR})
 target_compile_options(mdn_core PRIVATE $<$<CXX_COMPILER_ID:MSVC>:/W4 /permissive- /utf-8>)
 # MDN: settings_store.cpp uses Win32 profile APIs — link nothing extra, but it
 # must see the Windows headers (included via windows.h in the source).
@@ -258,8 +261,8 @@ if(MDN_BUILD_TESTS)
 
     enable_testing()
 
-    add_executable(mdn_tests
-        tests/cpp/test_str.cpp
+add_executable(mdn_tests
+    tests/cpp/test_str.cpp
         tests/cpp/test_sections.cpp
         tests/cpp/test_debounce.cpp
         tests/cpp/test_markdown_styler.cpp
@@ -269,7 +272,16 @@ if(MDN_BUILD_TESTS)
         tests/cpp/test_link_safety.cpp
         tests/cpp/test_task_toggle.cpp
         tests/cpp/test_export_html.cpp
-        tests/cpp/test_markdown_folding.cpp)
+        tests/cpp/test_show_notice.cpp
+    tests/cpp/test_markdown_folding.cpp)
+target_sources(mdn_tests PRIVATE
+    # MDN: the command TU is linked into tests too — taskToggleShouldApply is
+    # the pure decision table under test; the N++ entry points it references
+    # (npp::isMarkdownBuffer / activeScintilla / sciSend) resolve to the same
+    # stub TU the tests already ship with (test_npp_stubs.cpp).
+    src/render/task_toggle_command.cpp
+    tests/cpp/test_npp_stubs.cpp)
+target_include_directories(mdn_tests PRIVATE ${MDN_NPP_INCLUDE_DIR})
     target_link_libraries(mdn_tests PRIVATE mdn_core gtest_main)
     target_compile_options(mdn_tests PRIVATE $<$<CXX_COMPILER_ID:MSVC>:/W4 /permissive- /utf-8>)
     target_compile_definitions(mdn_tests PRIVATE MDN_TESTING)
@@ -309,11 +321,23 @@ if(MDN_BUILD_TESTS)
         add_test(NAME preview_task_toggle_js
             COMMAND ${MDN_NODE_EXE} test/task_toggle.test.js
             WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}/preview)
+        # MDN: audit fix 4/6 — incremental slug numbering + table wrapper
+        # and align attributes (needs the DOM shim, node --test CLI mode).
+        add_test(NAME preview_incremental_slug_js
+            COMMAND ${MDN_NODE_EXE} --test test/incremental_slug.test.js
+            WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}/preview)
+        add_test(NAME preview_tables_js
+            COMMAND ${MDN_NODE_EXE} --test test/tables.test.js
+            WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}/preview)
         # MDN: bugfix regression — the CSP meta dropped 'unsafe-inline' from
         # style-src and silently killed the host page inline <style> (the
         # preview rendered as bare HTML while every test stayed green).
         add_test(NAME preview_csp_policy_js
             COMMAND ${MDN_NODE_EXE} test/csp_policy.test.js
+            WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}/preview)
+        # MDN: Fix 5 (review-ergo-5 blocker 2) — showNotice protocol channel.
+        add_test(NAME preview_show_notice_js
+            COMMAND ${MDN_NODE_EXE} test/show_notice.test.js
             WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}/preview)
     endif()
 endif()

@@ -2,8 +2,10 @@
 //
 // The preview posts taskToggle{offset, checked} where `offset` points at the
 // '[' of the "[ ]"/"[x]" marker (UTF-8 byte offset in source coordinates).
-// The C++ side validates the byte at offset+1 (' ', 'x' or 'X'), then flips
-// it inside one undo action (SCI_TARGET* + SCI_BEGINUNDOACTION).
+// The C++ side validates the full three-byte marker "[<state>]" before
+// flipping the state byte inside one undo action (SCI_TARGET* +
+// SCI_BEGINUNDOACTION). A stale or forged offset can never corrupt the
+// document: all three bytes must match the marker grammar.
 #include "render/task_toggle_command.h"
 
 #include <string>
@@ -17,15 +19,22 @@ namespace mn::render {
 
 namespace {
 
-// Flips the task marker: ' ' ↔ 'x'. Returns the replacement char or '\0'
-// when the current byte is not a valid task marker state.
-char flippedMarkerState(char current) {
-    if (current == ' ') return 'x';
-    if (current == 'x' || current == 'X') return ' ';
-    return '\0';
-}
+// MDN: taskToggleShouldApply — pure decision table for the marker edit:
+// valid triple + NOT already in the target state. Kept next to the command
+// so the no-op cases ([x]+checked, [ ]+unchecked) are testable without
+// Scintilla (review follow-up, was an untestable inline condition).
 
 } // namespace
+
+bool taskToggleShouldApply(char openBracket, char state, char closeBracket, bool checked) {
+    if (!isTaskMarkerTriple(openBracket, state, closeBracket)) {
+        return false;
+    }
+    // State comparison, not byte comparison: "[X]" + checked=true is a
+    // no-op (the item IS done) even though the byte differs ('X' vs 'x').
+    const bool done = state != ' ';
+    return done != checked;
+}
 
 void applyTaskToggle(std::uint64_t offset, bool checked) {
     try {
@@ -44,32 +53,42 @@ void applyTaskToggle(std::uint64_t offset, bool checked) {
             return;
         }
 
-        // Sanity: offset must be inside the document (byte coordinates; the
-        // marker itself is "[ ]"/"[x]" so offset+1 must also be valid).
+        // Sanity: offset must be inside the document (byte coordinates) with
+        // room for the full three-byte marker "[ ]"/"[x]". Written as
+        // subtraction — `offset + 2` would overflow for offset near
+        // UINT64_MAX and pass the check (audit 2026-12-28, both models).
         const LRESULT lengthRaw = npp::sciSend(SCI_GETLENGTH);
         if (lengthRaw < 0) {
             utils::Log::error("taskToggle: SCI_GETLENGTH failed");
             return;
         }
         const std::uint64_t length = static_cast<std::uint64_t>(lengthRaw);
-        if (offset + 2 >= length) {
+        if (!isValidTaskMarkerRange(offset, length)) {
             utils::Log::warn("taskToggle: offset " + std::to_string(offset) +
                              " outside document (length " + std::to_string(length) + ")");
             return;
         }
 
-        // Validate the marker byte BEFORE editing: the JS side computed the
+        // Validate the FULL marker before editing: the JS side computed the
         // offset from the same text it rendered, but the document may have
         // changed since (typing between click and message delivery is rare
         // but possible; a stale offset must never corrupt the document).
-        const LRESULT currentRaw = npp::sciSend(SCI_GETCHARAT, static_cast<WPARAM>(offset + 1));
-        const char current = static_cast<char>(currentRaw & 0xFF);
+        // Checking only offset+1 would let "a x b" prose pass and get its
+        // space clobbered — all three bytes must match "[<state>]".
+        const char openBracket = static_cast<char>(
+            npp::sciSend(SCI_GETCHARAT, static_cast<WPARAM>(offset)) & 0xFF);
+        const char current = static_cast<char>(
+            npp::sciSend(SCI_GETCHARAT, static_cast<WPARAM>(offset + 1)) & 0xFF);
+        const char closeBracket = static_cast<char>(
+            npp::sciSend(SCI_GETCHARAT, static_cast<WPARAM>(offset + 2)) & 0xFF);
         const char replacement = checked ? 'x' : ' ';
-        if (flippedMarkerState(current) == '\0' || current == replacement) {
+        if (!taskToggleShouldApply(openBracket, current, closeBracket, checked)) {
             // Not a task marker (or already in the target state) — refuse to
             // edit and let the re-render fix any visual drift.
-            utils::Log::warn("taskToggle: byte at offset+1 is '" + std::string(1, current) +
-                             "', not a task marker; edit refused");
+            utils::Log::warn("taskToggle: bytes at offset are not a task marker "
+                             "(or already in target state) ('" +
+                             std::string(1, openBracket) + std::string(1, current) +
+                             std::string(1, closeBracket) + "'); edit refused");
             return;
         }
 

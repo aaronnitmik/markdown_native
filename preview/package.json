@@ -6,7 +6,7 @@
     "type":  "module",
     "scripts":  {
                     "build":  "node esbuild.config.mjs",
-        "test":  "node --test test/golden.test.js test/sections.test.js test/export_document.test.js test/sanitizer_dom.test.js test/scroll_sync.test.js test/url_safety.test.js test/task_toggle.test.js"
+        "test":  "node --test test/golden.test.js test/sections.test.js test/export_document.test.js test/sanitizer_dom.test.js test/scroll_sync.test.js test/url_safety.test.js test/task_toggle.test.js test/incremental_slug.test.js test/tables.test.js test/csp_policy.test.js test/show_notice.test.js"
                 },
     "dependencies":  {
                          "diff-match-patch":  "1.0.4",
