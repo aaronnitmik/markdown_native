@@ -950,6 +950,29 @@ x86-debug / x86-release — ctest **190/190**, `/W4` без предупрежд
 - **Fix 6** — APPROVE flash-5 (O(n²) rewriteAlignAttrs закрыт:
   108.8 КБ за 10.5 мс против 1656 мс раньше; golden gfm/table_align.md).
 
+Деплой и живая проверка (12:28–12:33):
+
+- Коммит `309a817` (весь Fix 1–8, 47 файлов) запушен в origin/main.
+- **Program Files** (основная установка, §14 приоритет): DLL 0.6.11.0
+  Release x64 + WebView2Loader + бандл; хеши DLL/бандла сверены с
+  сборкой. Первый деплой при запущенном N++ не прошёл (файл залочен) —
+  N++ закрыт, повторный деплой через elevation OK.
+- **.npp-portable**: та же DLL + бандл, хеши сверены.
+- **Live-smoke** (основной N++, запущен `Invoke-CimMethod` с
+  `-nosession`, файл с `# Dup/# Dup/# Dup 1` + task-list + GFM-таблица):
+  3 секции отрендерены, TOC со слагами ушёл, budget renderMs=8 rttMs=8;
+  фон превью #f3f3f3, текст в превью рисуется; renderError в логе
+  после деплоя отсутствует (последний «env is not defined» — 01:09,
+  до фикса tasklist). Слаги проверены напрямую:
+  `createSlugRegistry()` на `['Dup','Dup','Dup 1']` →
+  `["dup","dup-1","dup-1-1"]`; golden smoke-прогон подтвердил чекбоксы
+  (input type=checkbox с data-mdn-task-*), table-wrapper + align
+  left/center/right в DOM. Пиксельная проверка рамок чекбоксов не
+  дала однозначного сигнала (пороги цвета) — DOM/golden-уровень
+  покрывает; живой скролл-синк и клик чекбокса вручную не проверялись
+  (требуют интерактива), покрыты тестами.
+- Временные smoke-файлы (smoke_fixes.md, golden smoke_live.*) удалены.
+
 Не сделано (backlog, не блокеры — подтверждено ревью): move-семантика
 DOM-шима (сценариев перестановок в тестах нет), длинная строка
 `tasklist.js:65` (prettier), `mdnSectionStart` в env не используется
