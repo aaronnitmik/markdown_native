@@ -309,5 +309,11 @@ if(MDN_BUILD_TESTS)
         add_test(NAME preview_task_toggle_js
             COMMAND ${MDN_NODE_EXE} test/task_toggle.test.js
             WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}/preview)
+        # MDN: bugfix regression — the CSP meta dropped 'unsafe-inline' from
+        # style-src and silently killed the host page inline <style> (the
+        # preview rendered as bare HTML while every test stayed green).
+        add_test(NAME preview_csp_policy_js
+            COMMAND ${MDN_NODE_EXE} test/csp_policy.test.js
+            WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}/preview)
     endif()
 endif()

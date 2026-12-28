@@ -9,8 +9,13 @@
      network, frames, objects, media or form submissions. Only the local
      preview bundle, inline styles/scripts and local/data images are allowed.
      The C++ WebResourceRequested lock is the primary enforcement; this CSP
-     also stops the browser from even attempting an external load. -->
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; img-src file: data:; font-src file: data:; connect-src 'none'; frame-src 'none'; child-src 'none'; object-src 'none'; media-src 'none'; base-uri 'none'; form-action 'none'">
+     also stops the browser from even attempting an external load.
+     MDN: bugfix — style-src needs 'unsafe-inline': the host page carries its
+     StackEdit design tokens in an inline <style> element and sanitizer-kept
+     td/th alignment uses style attributes. CSS cannot execute scripts, so
+     this does not weaken the script-src lockdown. Verified: without it the
+     CSP silently dropped every style (preview rendered as bare HTML). -->
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src file: data:; font-src file: data:; connect-src 'none'; frame-src 'none'; child-src 'none'; object-src 'none'; media-src 'none'; base-uri 'none'; form-action 'none'">
 <title>MarkdownNative Preview</title>
 <style>
   /* MDN: StackEdit design tokens: preview bg #f3f3f3/#252525,
