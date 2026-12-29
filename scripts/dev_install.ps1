@@ -54,7 +54,11 @@ if (Test-Path $loader) {
 # Preview bundle (M1+) when built.
 $bundleDir = Join-Path $root "resources\preview"
 if (Test-Path $bundleDir) {
-    Copy-Item $bundleDir -Destination (Join-Path $dest "preview") -Recurse -Force
+    # Copy the CONTENTS, not the directory itself: Copy-Item of a directory
+    # into an existing "preview" folder nests it as preview\preview\... and
+    # leaves the stale files in place (found deploying to Program Files).
+    New-Item -ItemType Directory -Force -Path (Join-Path $dest "preview") | Out-Null
+    Copy-Item (Join-Path $bundleDir "*") -Destination (Join-Path $dest "preview") -Recurse -Force
 }
 
 Write-Host "Installed: $dest\MarkdownNative.dll"
