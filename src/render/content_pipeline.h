@@ -30,6 +30,14 @@ void contentPipelineOnBufferActivated();
 // when Notepad++ sends NPPN_FILESAVED.
 void contentPipelineRenderOnDemand();
 
+// MDN: Fix 5 (review-flash-6 major) — true when the ACTIVE buffer passed the
+// pipeline's encoding gates (UTF-8 codepage AND valid UTF-8 bytes) and would
+// render right now. Export/print commands call this to refuse a document
+// export when the preview is showing the encoding notice instead: without the
+// check, export would write the notice text as a "document", and a deferred
+// print would fire on the NEXT sectionsChanged of any other buffer.
+bool contentPipelineContentAvailable();
+
 // MDN: call when the WebView2 host page finished loading — flushes content
 // that arrived before the JS core booted.
 void contentPipelineOnPageReady();

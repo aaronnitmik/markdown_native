@@ -20,8 +20,12 @@
 #include <string_view>
 
 #include "WebView2.h"
+#include "WebView2EnvironmentOptions.h" // MDN: CoreWebView2EnvironmentOptions (WRL class)
 #include "npp/npp_plugin_api.h"
+#include "render/button_bar.h"
 #include "render/external_launch.h"
+#include "render/reader_window.h"
+#include "settings/settings_store.h"
 #include "utils/log.h"
 #include "utils/str.h"
 #include "utils/url_safety.h"
@@ -52,6 +56,11 @@ bool g_environmentInitPending = false;
 ComPtr<ICoreWebView2Environment> g_environment;
 ComPtr<ICoreWebView2Controller> g_controller;
 ComPtr<ICoreWebView2> g_webview;
+// MDN: environment options for the in-flight environment creation
+// (smooth-scrolling browser switch). Kept alive in a ComPtr because
+// environment creation is ASYNCHRONOUS — a stack object could die before
+// WebView2 finished reading it; cleared together with the environment.
+ComPtr<CoreWebView2EnvironmentOptions> g_environmentOptions;
 
 // MDN: audit fix — lifecycle generation token. Environment and controller
 // creation are ASYNCHRONOUS: a completion callback can arrive after the panel
@@ -70,6 +79,22 @@ unsigned g_lifecycleGeneration = 0;
 
 // JS→C++ message handler (set by preview_panel.cpp).
 std::function<void(const std::string&)> g_messageHandler;
+
+// MDN: §10 Reader mode — fired from the AcceleratorKeyPressed handler when
+// the user pressed Esc while the webview had focus. The panel leaves reader
+// mode on Esc (AGENTS.md §10). Try/catch: runs inside a WebView2 COM callback
+// where an escaping exception would cross the COM boundary.
+std::function<void()> g_escapeCallback;
+
+void notifyEscapePressed() {
+    try {
+        if (g_escapeCallback) {
+            g_escapeCallback();
+        }
+    } catch (...) {
+        utils::Log::error("escape callback threw - swallowed");
+    }
+}
 
 // MDN: audit fix (review-flash-2, items 1-2) — panel notification that the
 // webview is unavailable (asynchronous init failure or a fatal process
@@ -174,16 +199,36 @@ std::string takeComString(LPWSTR value) {
     return out;
 }
 
-// MDN: minimal COM handler classes. AddRef/Release are no-ops (static
-// lifetime, single-threaded UI usage) — same pattern as the WebView2 samples.
+// MDN: review-smooth follow-up (P1) — keep the LAST issued handler alive
+// until its completion fired (or failed synchronously). WebView2 holds its
+// own reference while the creation is pending; this holder guarantees the
+// object outlives the call even when creation fails immediately. Attach
+// takes ownership without AddRef; Reset releases without deleting the
+// object out from under WebView2 (AddRef/Release are real, see the
+// handlers below).
+ComPtr<IUnknown> g_environmentHandlerKeeper;
+ComPtr<IUnknown> g_controllerHandlerKeeper;
+
+// MDN: review-smooth follow-up (P1) — AddRef/Release are REAL: instances are
+// heap-allocated per issued creation and kept alive by two references
+// (WebView2's pending-creation reference + our keeper ComPtr). When the
+// completion fires (or the creation failed synchronously), the last Release
+// frees the object — no leak, no use-after-free, no process-lifetime
+// singleton whose mutable generation a restart could overwrite.
 class EnvironmentCompletedHandler final
     : public ICoreWebView2CreateCoreWebView2EnvironmentCompletedHandler {
 public:
-    // MDN: audit fix (review-flash-2, item 3) — the generation is captured
-    // when the environment creation is ISSUED (initWebview2), not read from
-    // the global at completion time: a newer attempt could overwrite the
-    // global while this completion is still in flight.
-    void setIssuedGeneration(unsigned generation) { m_issuedGeneration = generation; }
+    // MDN: review-smooth follow-up (P1) — ONE handler INSTANCE per issued
+    // creation instead of a process-lifetime singleton: a restart that
+    // re-issues environment creation while a previous completion is still
+    // in flight no longer overwrites the shared m_issuedGeneration (the
+    // old completion could then pass as "current" and install a duplicate
+    // controller). The instance holds its own generation, and its lifetime
+    // is managed by the ref count WebView2 holds while the creation is
+    // pending: the keeper below Detach()es once the completion fired (or
+    // the creation failed synchronously and the callback will never fire).
+    explicit EnvironmentCompletedHandler(unsigned issuedGeneration)
+        : m_issuedGeneration(issuedGeneration) {}
 
     HRESULT STDMETHODCALLTYPE QueryInterface(REFIID riid, void** ppv) override {
         if (ppv == nullptr) return E_POINTER;
@@ -195,10 +240,24 @@ public:
         *ppv = nullptr;
         return E_NOINTERFACE;
     }
-    ULONG STDMETHODCALLTYPE AddRef() override { return 1; }
-    ULONG STDMETHODCALLTYPE Release() override { return 1; }
+    ULONG STDMETHODCALLTYPE AddRef() override {
+        return ++m_refCount;
+    }
+    ULONG STDMETHODCALLTYPE Release() override {
+        const unsigned long remaining = --m_refCount;
+        if (remaining == 0) {
+            delete this;
+        }
+        return remaining;
+    }
 
     HRESULT STDMETHODCALLTYPE Invoke(HRESULT errorCode, ICoreWebView2Environment* env) override {
+        // MDN: review-smooth follow-up (P1) — the completion fired: release
+        // the keeper's reference (Attach did not AddRef; this Drop balances
+        // it). The object survives until WebView2 releases ITS reference
+        // after this callback returns, so the method body runs on a live
+        // object.
+        g_environmentHandlerKeeper.Reset();
         if (g_lifecycleGeneration != m_issuedGeneration) {
             // MDN: audit fix — the panel was destroyed while the environment
             // was being created; do not resurrect any global state.
@@ -225,16 +284,18 @@ public:
 
 private:
     unsigned m_issuedGeneration = 0;
+    unsigned long m_refCount = 1; // the creator's reference (the keeper)
 };
 
 // MDN: controller completed → wire events, navigate.
 class ControllerCompletedHandler final
     : public ICoreWebView2CreateCoreWebView2ControllerCompletedHandler {
 public:
-    // MDN: audit fix (review-flash-2, item 3) — same as the environment
-    // handler: the generation is captured when the controller creation is
-    // ISSUED (createControllerForPanel).
-    void setIssuedGeneration(unsigned generation) { m_issuedGeneration = generation; }
+    // MDN: review-smooth follow-up (P1) — same per-issue instance pattern as
+    // EnvironmentCompletedHandler: each controller creation gets its own
+    // handler with its own generation; no shared mutable state to overwrite.
+    explicit ControllerCompletedHandler(unsigned issuedGeneration)
+        : m_issuedGeneration(issuedGeneration) {}
 
     HRESULT STDMETHODCALLTYPE QueryInterface(REFIID riid, void** ppv) override {
         if (ppv == nullptr) return E_POINTER;
@@ -246,10 +307,21 @@ public:
         *ppv = nullptr;
         return E_NOINTERFACE;
     }
-    ULONG STDMETHODCALLTYPE AddRef() override { return 1; }
-    ULONG STDMETHODCALLTYPE Release() override { return 1; }
+    ULONG STDMETHODCALLTYPE AddRef() override {
+        return ++m_refCount;
+    }
+    ULONG STDMETHODCALLTYPE Release() override {
+        const unsigned long remaining = --m_refCount;
+        if (remaining == 0) {
+            delete this;
+        }
+        return remaining;
+    }
 
-    HRESULT STDMETHODCALLTYPE Invoke(HRESULT errorCode, ICoreWebView2Controller* controller) override {
+    HRESULT STDMETHODCALLTYPE Invoke(HRESULT errorCode,
+                                     ICoreWebView2Controller* controller) override {
+        // MDN: review-smooth follow-up (P1) — see the environment handler.
+        g_controllerHandlerKeeper.Reset();
         if (g_lifecycleGeneration != m_issuedGeneration) {
             // MDN: audit fix — stale controller (panel destroyed while the
             // controller was being created). Close the orphan so it releases
@@ -297,7 +369,9 @@ public:
         EventRegistrationToken token{};
         g_webview->add_WebMessageReceived(
             Microsoft::WRL::Callback<ICoreWebView2WebMessageReceivedEventHandler>(
-                [issued](ICoreWebView2*, ICoreWebView2WebMessageReceivedEventArgs* args) -> HRESULT {
+                [issued](ICoreWebView2*,
+                         ICoreWebView2WebMessageReceivedEventArgs* args)
+                    -> HRESULT {
                     if (issued != g_lifecycleGeneration) {
                         utils::Log::info("WebMessageReceived for a stale generation - ignored");
                         return S_OK;
@@ -351,14 +425,18 @@ public:
             // Notepad++ because the N++ accelerator table handles it first.
             Microsoft::WRL::ComPtr<ICoreWebView2Settings3> settings3;
             if (SUCCEEDED(settings.As(&settings3)) && settings3 != nullptr) {
-                const HRESULT acceleratorHr = settings3->put_AreBrowserAcceleratorKeysEnabled(FALSE);
+                const HRESULT acceleratorHr =
+                    settings3->put_AreBrowserAcceleratorKeysEnabled(FALSE);
                 if (FAILED(acceleratorHr)) {
-                    utils::Log::warn("WebView2 settings: put_AreBrowserAcceleratorKeysEnabled failed (hr=" +
-                                     std::to_string(static_cast<long>(acceleratorHr)) + ")");
+                    utils::Log::warn(
+                        "WebView2 settings: put_AreBrowserAcceleratorKeysEnabled "
+                        "failed (hr=" +
+                        std::to_string(static_cast<long>(acceleratorHr)) + ")");
                 }
             } else {
-                utils::Log::warn("WebView2 settings: ICoreWebView2Settings3 unavailable "
-                                 "(runtime too old); browser accelerator keys stay at default");
+                utils::Log::warn("WebView2 settings: ICoreWebView2Settings3 "
+                                 "unavailable (runtime too old); browser "
+                                 "accelerator keys stay at default");
             }
         }
 
@@ -482,7 +560,8 @@ public:
                     if (g_environment != nullptr) {
                         Microsoft::WRL::ComPtr<ICoreWebView2WebResourceResponse> response;
                         if (SUCCEEDED(g_environment->CreateWebResourceResponse(
-                                nullptr, 403, L"Blocked", L"Content-Type: text/plain", &response)) &&
+                                nullptr, 403, L"Blocked",
+                                L"Content-Type: text/plain", &response)) &&
                             response != nullptr) {
                             args->put_Response(response.Get());
                         }
@@ -559,7 +638,9 @@ public:
         EventRegistrationToken navCompletedToken{};
         g_webview->add_NavigationCompleted(
             Microsoft::WRL::Callback<ICoreWebView2NavigationCompletedEventHandler>(
-                [issued](ICoreWebView2*, ICoreWebView2NavigationCompletedEventArgs* args) -> HRESULT {
+                [issued](ICoreWebView2*,
+                         ICoreWebView2NavigationCompletedEventArgs* args)
+                    -> HRESULT {
                     if (issued != g_lifecycleGeneration) {
                         utils::Log::info("NavigationCompleted for a stale generation - ignored");
                         return S_OK;
@@ -678,6 +759,37 @@ public:
             .Get(),
             &processFailedToken);
 
+        // MDN: §10 Reader mode — AcceleratorKeyPressed (on the CONTROLLER,
+        // not the webview) is the only way to see keys pressed while the
+        // webview has focus: the host page never gets them (it is not
+        // focusable from the user's perspective) and Notepad++'s accelerator
+        // table is bypassed once WebView2 captures input. Esc must leave
+        // reader mode (AGENTS.md §10): handle the key and swallow it, so the
+        // page's own Esc handlers (if any) do not also run.
+        EventRegistrationToken acceleratorToken{};
+        g_controller->add_AcceleratorKeyPressed(
+            Microsoft::WRL::Callback<ICoreWebView2AcceleratorKeyPressedEventHandler>(
+                [issued](ICoreWebView2Controller*,
+                         ICoreWebView2AcceleratorKeyPressedEventArgs* args) -> HRESULT {
+                    if (issued != g_lifecycleGeneration) {
+                        return S_OK; // stale incarnation - let it be
+                    }
+                    COREWEBVIEW2_KEY_EVENT_KIND kind{};
+                    UINT vk = 0;
+                    if (FAILED(args->get_KeyEventKind(&kind)) ||
+                        FAILED(args->get_VirtualKey(&vk))) {
+                        return S_OK;
+                    }
+                    if (kind == COREWEBVIEW2_KEY_EVENT_KIND_KEY_DOWN &&
+                        vk == VK_ESCAPE) {
+                        args->put_Handled(TRUE);
+                        notifyEscapePressed();
+                    }
+                    return S_OK;
+                })
+                .Get(),
+            &acceleratorToken);
+
         // Navigate to the host page. Theme arrives via WebMessage after boot
         // (no query string: file:// URLs with a query may fail to resolve).
         // MDN: Navigate expects a URI, not a filesystem path — a bare
@@ -688,10 +800,19 @@ public:
 
         // MDN: the panel may already be sized — controller creation is async,
         // so apply the current client rect now (WM_SIZE only fires on changes).
+        // The ButtonBar owns the left strip (§10): the webview starts to its
+        // right; preview_panel re-fits it on WM_SIZE.
         const HWND panel = previewWindowHandle();
         if (panel != nullptr) {
             RECT rc{};
             if (GetClientRect(panel, &rc)) {
+                const int bar = buttonBarWidth();
+                // MDN: review-ergo P1 — bounds are relative to the parent
+                // HWND: shifting only rc.right would leave the webview
+                // OVERLAPPING the bar (it must start AT bar, i.e. also move
+                // rc.left). layoutPanelChildren re-fits the full geometry
+                // (bar + toc + status) right after this initial fit.
+                rc.left = bar;
                 g_controller->put_Bounds(rc);
             }
         }
@@ -703,10 +824,8 @@ private:
     // MDN: audit fix (review-flash-2, item 3) — generation captured when the
     // controller creation was issued (set by createControllerForPanel).
     unsigned m_issuedGeneration = 0;
+    unsigned long m_refCount = 1; // the creator's reference (the keeper)
 };
-
-EnvironmentCompletedHandler g_environmentHandler;
-ControllerCompletedHandler g_controllerHandler;
 
 // MDN: the panel layer stores its handle + host page dir here before init.
 HWND g_panelHandle = nullptr;
@@ -763,13 +882,14 @@ void createControllerForPanel() {
         notifyWebviewFailed(reason, false);
         return;
     }
-    // MDN: audit fix (review-flash-2, item 3) — capture the generation when
-    // the controller creation is ISSUED; the completion handler compares it
-    // against the global instead of trusting a global it did not capture.
+    // MDN: review-smooth follow-up (P1) — per-issue handler instance with
+    // its own generation. A restart issued while the previous creation is
+    // still in flight cannot overwrite this handler's generation anymore.
     const unsigned issued = g_lifecycleGeneration;
-    g_controllerHandler.setIssuedGeneration(issued);
+    auto* handler = new ControllerCompletedHandler(issued);
+    g_controllerHandlerKeeper.Attach(handler); // keeper owns our reference
     const HRESULT hr = g_environment->CreateCoreWebView2Controller(
-        parent, &g_controllerHandler);
+        parent, handler);
     if (FAILED(hr)) {
         // MDN: audit fix (review-flash-2, item 1) — SYNCHRONOUS failure: the
         // completion handler will never fire, so notify from here; the panel
@@ -780,10 +900,17 @@ void createControllerForPanel() {
             std::to_string(static_cast<long>(hr)) + ")";
         utils::Log::error(reason);
         notifyWebviewFailed(reason, false);
+        // MDN: review-smooth follow-up (P1) — synchronous failure: the
+        // completion will never fire, so WebView2 will never Release its
+        // reference. Drop the keeper's reference so the handler object is
+        // freed by its real ref counting (AddRef/Release are genuine for
+        // the lifetime accounting below).
+        g_controllerHandlerKeeper.Reset();
     }
 }
 
-bool initWebview2(HWND /*parent*/, bool darkTheme, std::function<void(const std::string&)> onMessage) {
+bool initWebview2(HWND /*parent*/, bool darkTheme,
+                  std::function<void(const std::string&)> onMessage) {
     // MDN: the parent HWND arrives via setPanelHandleForController (stored in
     // g_panelHandle) because controller creation is deferred to the
     // environment-completed callback.
@@ -810,12 +937,50 @@ bool initWebview2(HWND /*parent*/, bool darkTheme, std::function<void(const std:
     CreateDirectoryW(npp::pluginConfigDir().c_str(), nullptr);
     CreateDirectoryW(userDataFolder.c_str(), nullptr);
     g_environmentInitPending = true;
-    // MDN: audit fix (review-flash-2, item 3) — capture at issue time.
-    g_environmentHandler.setIssuedGeneration(g_lifecycleGeneration);
-    const HRESULT hr = g_createEnvironment(nullptr, userDataFolder.c_str(), nullptr, &g_environmentHandler);
+    // MDN: browser arguments are set at ENVIRONMENT creation only (see
+    // browserArgumentsForSmoothScrolling above for the mapping). A change
+    // applies on the NEXT webview restart: a live environment cannot be
+    // re-created in place. The options object is held in a ComPtr: creation
+    // is asynchronous and WebView2 reads the AdditionalBrowserArguments
+    // string after this function returns.
+    g_environmentOptions = Microsoft::WRL::Make<CoreWebView2EnvironmentOptions>();
+    if (g_environmentOptions == nullptr) {
+        // MDN: review-smooth item 2 (Ergo) — WRL::Make returns nullptr on
+        // OOM; dereferencing it would crash the whole Notepad++ process.
+        // Bail out through the standard init-failure path instead.
+        g_environmentInitPending = false;
+        utils::Log::error("CoreWebView2EnvironmentOptions allocation failed");
+        return false;
+    }
+    // MDN: review-smooth follow-up (item 4) — HRESULT check: a failed
+    // put_AdditionalBrowserArguments silently left the OS default in
+    // charge; log it so the mismatch (menu says ON, browser follows the OS
+    // setting) is diagnosable instead of mysterious.
+    const HRESULT argsHr = g_environmentOptions->put_AdditionalBrowserArguments(
+        browserArgumentsForSmoothScrolling(
+            settings::current().smoothScrollingEnabled));
+    if (FAILED(argsHr)) {
+        utils::Log::warn("WebView2: put_AdditionalBrowserArguments failed (hr=" +
+                         std::to_string(static_cast<long>(argsHr)) +
+                         "); smooth-scrolling follows the OS default");
+    }
+    // MDN: review-smooth follow-up (P1) — per-issue handler instance (see
+    // createControllerForPanel): each environment creation gets its own
+    // handler with its own generation; a restart issued while the previous
+    // creation is in flight cannot overwrite it.
+    auto* envHandler = new EnvironmentCompletedHandler(g_lifecycleGeneration);
+    g_environmentHandlerKeeper.Attach(envHandler); // keeper owns our reference
+    const HRESULT hr = g_createEnvironment(nullptr, userDataFolder.c_str(),
+                                            g_environmentOptions.Get(),
+                                            envHandler);
     if (FAILED(hr)) {
         g_environmentInitPending = false;
+        g_environmentOptions.Reset();
         utils::Log::error("CreateCoreWebView2EnvironmentWithOptions failed");
+        // MDN: review-smooth follow-up (P1) — synchronous failure: the
+        // completion will never fire; drop the keeper reference (see the
+        // comment in createControllerForPanel).
+        g_environmentHandlerKeeper.Reset();
         return false;
     }
     return true;
@@ -823,8 +988,41 @@ bool initWebview2(HWND /*parent*/, bool darkTheme, std::function<void(const std:
 
 void resizeWebview2(int width, int height) {
     if (g_controller == nullptr) return;
-    RECT bounds{0, 0, width, height};
+    // MDN: review2-flash P1 — the docked panel only: the webview starts
+    // right of the ButtonBar strip. In the reader window there is no bar —
+    // the left offset must be 0 there (an unconditional bar shift would
+    // left-crop 26px and right-pad 26px of dead space). The controller
+    // cannot ask WebView2 for its current parent, so the render layer's
+    // reader-mode predicate (the same one layoutPanelChildren uses) is the
+    // source of truth for which host owns the visual right now.
+    const int bar = readerWindowActive() ? 0 : buttonBarWidth();
+    RECT bounds{bar, 0, bar + width, height};
     g_controller->put_Bounds(bounds);
+}
+
+bool reparentWebview2(HWND newParent) {
+    if (g_controller == nullptr || newParent == nullptr) return false;
+    // MDN: §10 Reader mode — the controller's visual lives on its parent
+    // window; put_ParentWindow moves it (the webview keeps its state, the
+    // JS core keeps running). Bounds are the caller's business
+    // (resizeWebview2); NotifyParentWindowPositionChanged is needed only
+    // while floating (WM_MOVE of the reader window).
+    const HRESULT hr = g_controller->put_ParentWindow(newParent);
+    if (FAILED(hr)) {
+        utils::Log::error("put_ParentWindow failed (hr=" +
+                          std::to_string(static_cast<long>(hr)) + ")");
+        return false;
+    }
+    return true;
+}
+
+void notifyWebview2ParentMoved() {
+    if (g_controller == nullptr) return;
+    g_controller->NotifyParentWindowPositionChanged();
+}
+
+void setWebview2EscapeCallback(std::function<void()> onEscape) {
+    g_escapeCallback = std::move(onEscape);
 }
 
 void postJsonToPreview(const std::string& json) {
@@ -898,9 +1096,17 @@ void destroyWebview2() {
     }
     g_webview.Reset();
     g_environment.Reset();
+    g_environmentOptions.Reset();
+    // MDN: review-smooth follow-up (P1) — release the keeper references for
+    // any creation still in flight: its generation check now fails anyway
+    // (the generation was just bumped), so letting the completion fire on a
+    // dying object buys nothing. A synchronous failure already Reset them.
+    g_environmentHandlerKeeper.Reset();
+    g_controllerHandlerKeeper.Reset();
     g_environmentInitPending = false;
     g_panelHandle = nullptr;
     g_messageHandler = nullptr;
+    g_escapeCallback = nullptr;
     // MDN: audit fix (review-flash-2, minor) — symmetry with g_messageHandler:
     // no callback from the destroyed incarnation may outlive it.
     g_webviewFailedCallback = nullptr;
@@ -925,6 +1131,9 @@ namespace mn::render {
 
 bool initWebview2(HWND, bool, std::function<void(const std::string&)>) { return false; }
 void resizeWebview2(int, int) {}
+bool reparentWebview2(HWND) { return false; }
+void notifyWebview2ParentMoved() {}
+void setWebview2EscapeCallback(std::function<void()>) {}
 void postJsonToPreview(const std::string&) {}
 bool isWebview2Ready() { return false; }
 bool showPrintUI() { return false; }

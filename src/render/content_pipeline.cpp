@@ -12,6 +12,7 @@
 #include "npp/npp_plugin_api.h"
 #include "render/scroll_sync.h"
 #include "render/show_notice.h"
+#include "render/status_bar.h"
 #include "settings/settings_store.h"
 #include "utils/debounce.h"
 #include "utils/log.h"
@@ -86,6 +87,17 @@ std::string readDocumentText() {
     return buf;
 }
 
+// MDN: Fix 5 (review-flash-6 blocker) — a UTF-8-codepage buffer can still
+// contain INVALID UTF-8 bytes (N++ appends raw bytes on load and does not
+// validate; our own paste last-resort path can too). A lenient conversion
+// turns each invalid byte into U+FFFD (3 UTF-8 bytes), so every protocol
+// offset would drift by 2 bytes per bad byte: a taskToggle click edits the
+// wrong marker (verified live: clicking the FIRST checkbox flipped the
+// SECOND). Gate on strict validity; the caller shows the notice.
+bool documentTextIsRenderable(const std::string& text) {
+    return utils::isValidUtf8(text);
+}
+
 UINT_PTR currentBufferId() {
     const LRESULT id = npp::nppSend(NPPM_GETCURRENTBUFFERID, 0, 0);
     return static_cast<UINT_PTR>(id);
@@ -98,6 +110,16 @@ UINT_PTR currentBufferId() {
 void pushTextToPreview(bool forceInstant = false, bool forceLargeRender = false);
 
 utils::Debounce g_debounce(kEditorChangeDebounceMs, [] { pushTextToPreview(); });
+
+// MDN: review2-flash P1 — the status bar's Markdown half froze at creation:
+// nothing re-read the editor stats on edits/buffer switches/selection
+// changes. This debounce (same 10ms cadence as the preview push, cheap —
+// the counters are Scintilla messages, the word scan is bounded) keeps the
+// strip live on the SAME events that already reach the pipeline (see
+// plugin.cpp: SCN_MODIFIED → debounce, NPPN_BUFFERACTIVATED → instant).
+utils::Debounce g_statusDebounce(kEditorChangeDebounceMs, [] {
+    updateMarkdownStats();
+});
 
 void pushTextToPreview(bool forceInstant, bool forceLargeRender) {
     // MDN: push regardless of panel visibility — the JS core has nothing to
@@ -146,6 +168,21 @@ void pushTextToPreview(bool forceInstant, bool forceLargeRender) {
     // re-sends the notice while SCN_MODIFIED spam on that buffer does not.
     // The bufferChanged branch above also resets the gate, so any change of
     // the active buffer re-shows the notice even without the activation hook.
+    if (!text.empty() && !documentTextIsRenderable(text)) {
+        if (bufferId != g_lastEncodingNoticeBufferId) {
+            g_lastEncodingNoticeBufferId = bufferId;
+            utils::Log::info(
+                "buffer is not valid UTF-8 (raw invalid bytes) — preview "
+                "paused; fix the encoding and reload");
+            const std::string notice = buildEncodingNoticeJson();
+            if (!g_pageReady || !isWebview2Ready()) {
+                g_pendingJson = notice;
+            } else {
+                postJsonToPreview(notice);
+            }
+        }
+        return;
+    }
     if (text.empty() && npp::sciSend(SCI_GETLENGTH) > 0 &&
         npp::sciSend(SCI_GETCODEPAGE) != SC_CP_UTF8) {
         if (bufferId != g_lastEncodingNoticeBufferId) {
@@ -240,6 +277,9 @@ void CALLBACK timerProc(HWND, UINT, UINT_PTR id, DWORD) {
         return;
     }
     g_debounce.tick();
+    // MDN: review2-flash P1 — keep the status bar's Markdown half live on
+    // the same pump (see g_statusDebounce above).
+    g_statusDebounce.tick();
     // MDN: N++ does not forward SCN_UPDATEUI to plugins (verified live:
     // external SCI_SETFIRSTVISIBLELINE produced no beNotified call). Poll
     // the editor scroll position on the same 16 ms pump — scrollSync has
@@ -318,6 +358,7 @@ void contentPipelineOnEditorChanged() {
     g_lastEditorChangeMs = GetTickCount64();
     utils::Log::info("editor changed -> debounce armed");
     g_debounce.call();
+    g_statusDebounce.call();
 }
 
 void contentPipelinePushDocument(bool instant) {
@@ -328,6 +369,7 @@ void contentPipelinePushDocument(bool instant) {
     utils::Log::info(std::string("pushDocument instant=") + (instant ? "1" : "0"));
     if (instant) {
         g_debounce.cancel();
+        g_statusDebounce.call();
         pushTextToPreview(true);
     } else {
         g_debounce.call();
@@ -347,6 +389,20 @@ void contentPipelineRenderOnDemand() {
     pushTextToPreview(true, true);
 }
 
+bool contentPipelineContentAvailable() {
+    // MDN: Fix 5 (review-flash-6 major) — export/print must not operate on a
+    // document the preview refused to render. The gate mirrors
+    // readDocumentText + the notice checks in pushTextToPreview: empty text
+    // with a non-empty non-UTF-8 buffer, or invalid UTF-8 bytes in a UTF-8
+    // codepage buffer, both mean "the panel shows the encoding notice".
+    const std::string text = readDocumentText();
+    if (!text.empty()) {
+        return utils::isValidUtf8(text);
+    }
+    return npp::sciSend(SCI_GETLENGTH) == 0 ||
+           npp::sciSend(SCI_GETCODEPAGE) == SC_CP_UTF8;
+}
+
 void contentPipelineOnPageReady() {
     // MDN: NavigationCompleted — the JS core booted. Flush held content
     // (works both for content that arrived before the controller and for
@@ -361,8 +417,15 @@ void contentPipelineOnPageReady() {
     // failure the retried page booted with an empty pipeline cache: re-push
     // the current document (rebuilt from the active buffer, instant = true)
     // so a toggle-retry shows the document again before the next edit.
+    // MDN: Fix 5 (review-flash-6 minor) — the repush below re-runs the
+    // encoding gates; a pendingJson held from a non-UTF-8 buffer would send
+    // its notice a SECOND time through this path (once flushed above, once
+    // rebuilt by the repush). The gates below suppress the duplicate: the
+    // notice path posts the same message idempotently, but the repush
+    // rebuilds from the live buffer, so drop the held copy first.
     if (g_repushOnReady) {
         g_repushOnReady = false;
+        g_pendingJson.clear();
         utils::Log::info("page ready: re-pushing current document after webview recovery");
         pushTextToPreview(true);
     }
@@ -383,7 +446,19 @@ void contentPipelineOnWebviewFailed() {
     g_largeNoticeSent = false;
     g_pageReady = false;
     g_repushOnReady = true;
-    utils::Log::info("webview unavailable: page-ready reset, current document will re-push on boot");
+    // MDN: review-smooth follow-up (item 2) — the webview restart rebuilds
+    // the preview DOM from scratch, but the scroll-sync section layout was
+    // only invalidated on a BUFFER change (scrollSyncOnBufferPushed). After
+    // a restart the old layout stayed "valid" while the preview restarted
+    // at scrollTop 0 — the editor kept pushing positions mapped through
+    // stale geometry until the user scrolled the editor manually. Marking
+    // the layout stale here makes the repush → sectionsChanged sequence
+    // rebuild it, and the settle window in scrollSyncOnSectionsChanged
+    // re-asserts the editor position into the fresh preview.
+    scrollSyncOnBufferPushed(g_lastPushedBufferId);
+    utils::Log::info(
+        "webview unavailable: page-ready reset, current document will re-push "
+        "on boot");
 }
 
 } // namespace mn::render

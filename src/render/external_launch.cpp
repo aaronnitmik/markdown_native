@@ -53,7 +53,8 @@ bool openExternalUrl(const std::string& url, const char* context) {
     const std::string where = context != nullptr ? context : "external-link";
     const std::string_view trimmed = trimAscii(url);
     if (!utils::isSafeExternalUrl(trimmed)) {
-        utils::Log::warn(where + ": rejected non-http(s) URL (ignored): " + describeForLog(trimmed));
+        utils::Log::warn(where + ": rejected non-http(s) URL (ignored): " +
+                         describeForLog(trimmed));
         return false;
     }
     // Launch EXACTLY the string that passed the allowlist (no re-expansion,
