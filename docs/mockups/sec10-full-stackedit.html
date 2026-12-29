@@ -1,0 +1,636 @@
+<!DOCTYPE html>
+<!-- MDN: design mockup — "полная реализация §10 в качестве StackEdit".
+     Статический документ для согласования с владельцем ДО имплементации.
+     Никаких внешних зависимостей; открывается двойным кликом из проводника. -->
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<title>MarkdownNative — §10: полная реализация панели превью (модель StackEdit)</title>
+<style>
+  * { box-sizing: border-box; }
+  html { font-family: "Segoe UI", system-ui, sans-serif; }
+  body { margin: 0; background: #e9e9ee; color: #222; }
+  .wrap { max-width: 1280px; margin: 0 auto; padding: 28px 24px 72px; }
+  h1 { font-size: 22px; margin: 0 0 4px; }
+  h2 { font-size: 17px; margin: 0; }
+  .sub { color: #555; margin: 0 0 6px; font-size: 13px; line-height: 1.5; }
+  section { margin: 40px 0 0; }
+  .note { font-size: 13px; color: #666; margin: 6px 0 14px; line-height: 1.5; }
+  .card { border-radius: 10px; overflow: hidden; border: 1px solid #c9c9d2;
+          box-shadow: 0 1px 4px rgba(0,0,0,.10); }
+
+  /* ============ общие SVG-иконки (material-outline стиль) ============ */
+  .ic { width: 16px; height: 16px; stroke: currentColor; fill: none;
+        stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
+
+  /* ============ Рамка: редактор N++ + панель плагина ============ */
+  .frame { display: flex; height: 600px; }
+
+  .editor { width: 340px; flex: none; overflow: hidden; position: relative; }
+  .editor pre {
+    margin: 0; padding: 14px 12px; font-family: Consolas, "Courier New", monospace;
+    font-size: 13px; line-height: 1.55; color: rgba(0,0,0,.78);
+  }
+  .editor .hl-h   { font-weight: 700; }
+  .editor .hl-mut { color: rgba(0,0,0,.42); }
+  .editor .caretline { background: rgba(58,110,165,.10); display: inline-block; width: 100%; }
+  .editor .caret { display: inline-block; width: 2px; height: 15px; background: #3a6ea5;
+                   vertical-align: text-bottom; }
+
+  /* ---- панель (§10): bar слева, превью в центре, TOC справа, статус снизу ---- */
+  .panel {
+    flex: 1; display: grid; min-width: 0;
+    grid-template-columns: 26px 1fr 220px;
+    grid-template-rows: 1fr 20px;
+    font-size: 18px; line-height: 1.6;
+  }
+  .bar { grid-row: 1 / 3; grid-column: 1; display: flex; flex-direction: column;
+         padding-top: 4px; }
+  .btn { width: 22px; height: 26px; margin: 2px; border-radius: 4px;
+         display: flex; align-items: center; justify-content: center;
+         color: var(--icon-idle); }
+  .btn:hover  { background: var(--hover-bg); }
+  .btn.on     { background: var(--accent-soft); color: var(--accent); }
+  .btn.on:hover { background: var(--accent-soft2); }
+  .sep { height: 7px; display: flex; align-items: center; margin: 2px 4px; }
+  .sep::before { content: ""; width: 100%; height: 1px; background: var(--strip-border); }
+
+  .preview { grid-row: 1; grid-column: 2; overflow: hidden; }
+  .md { max-width: 720px; margin: 0 auto; padding: 26px 32px 60px; }
+  .md h1 { font-size: 1.85em; font-weight: 600; margin: .4em 0 .35em; }
+  .md h2 { font-size: 1.45em; font-weight: 600; margin: 1em 0 .3em; }
+  .md h3 { font-size: 1.2em;  font-weight: 600; margin: 1em 0 .25em; }
+  .md p  { margin: .5em 0; }
+  .md ul { margin: .4em 0; padding-left: 26px; }
+  .md li { margin: 2px 0; }
+  .md code { background: var(--code-bg); border-radius: 3px; padding: 1px 5px;
+             font-size: .86em; font-family: Consolas, monospace; }
+  .md pre { background: var(--code-bg); border-radius: 5px; padding: 12px 14px;
+            overflow-x: auto; }
+  .md pre code { background: none; padding: 0; }
+  .md blockquote { border-left: 3px solid var(--border); margin: .8em 0;
+                   padding: 2px 0 2px 16px; color: var(--quote-fg); }
+  .md table { border-collapse: collapse; margin: .8em 0; }
+  .md th, .md td { border: 1px solid var(--border); padding: 5px 12px; }
+  .md th { background: var(--code-bg); font-weight: 600; }
+  .md hr { border: none; border-top: 1px solid var(--border); margin: 1.4em 0; }
+  .md .task { list-style: none; padding-left: 6px; }
+  .md .task li { display: flex; gap: 9px; align-items: baseline; }
+  .md .task input { margin: 0; transform: translateY(2px); }
+
+  .toc { grid-row: 1; grid-column: 3; overflow: hidden; padding-top: 6px;
+         border-left: 1px solid var(--strip-border); }
+  .toc .hdr { font-size: 11px; letter-spacing: .4px; text-transform: uppercase;
+              color: var(--status-fg); padding: 6px 12px 8px; }
+  .row { height: 22px; display: flex; align-items: center; font-size: 12px;
+         padding: 0 10px 0 12px; color: var(--icon-idle); cursor: default;
+         position: relative; white-space: nowrap; overflow: hidden;
+         text-overflow: ellipsis; }
+  .row:hover { background: var(--hover-bg); }
+  .row.lv2 { padding-left: 26px; }
+  .row.lv3 { padding-left: 40px; }
+  .row.active { background: var(--accent-soft); color: var(--accent); }
+  .row.active::before { content: ""; position: absolute; left: 0; top: 3px; bottom: 3px;
+                        width: 2px; border-radius: 1px; background: var(--accent); }
+  .row.lv1 { font-weight: 600; color: var(--fg); }
+  .row.lv1.active { color: var(--accent); }
+
+  .statusbar { grid-row: 2; grid-column: 2 / 4; display: flex; align-items: center;
+               justify-content: space-between; padding: 0 10px; font-size: 12px;
+               color: var(--status-fg); border-top: 1px solid var(--strip-border);
+               font-variant-numeric: tabular-nums; white-space: nowrap;
+               overflow: hidden; }
+  .statusbar b { font-weight: 600; }
+  .statusbar .sel { color: var(--accent); }
+
+  /* ---- светлая тема панели (токены StackEdit §10) ---- */
+  .light {
+    --bg:#f3f3f3; --fg:#333; --border:#ddd;
+    --strip-border:#d8d8d8;
+    --icon-idle: rgba(0,0,0,.55); --hover-bg: rgba(0,0,0,.07);
+    --accent:#3a6ea5; --accent-soft: rgba(58,110,165,.16);
+    --accent-soft2: rgba(58,110,165,.26);
+    --status-fg: rgba(0,0,0,.60); --code-bg: rgba(127,127,127,.13);
+    --quote-fg: rgba(0,0,0,.55);
+    background: var(--bg); color: var(--fg);
+    border-left: 1px solid var(--strip-border);
+  }
+  .light .editor { background: #ffffff; border-right: 1px solid #d8d8d8; }
+
+  /* ---- тёмная тема панели ---- */
+  .dark {
+    --bg:#252525; --fg:#ddd; --border:#444;
+    --strip-border:#3a3a3a;
+    --icon-idle: rgba(255,255,255,.62); --hover-bg: rgba(255,255,255,.09);
+    --accent:#6ca0e8; --accent-soft: rgba(108,160,232,.18);
+    --accent-soft2: rgba(108,160,232,.30);
+    --status-fg: rgba(255,255,255,.64); --code-bg: rgba(255,255,255,.10);
+    --quote-fg: rgba(255,255,255,.55);
+    background: var(--bg); color: var(--fg);
+    border-left: 1px solid var(--strip-border);
+  }
+  .dark .editor { background: #1e1e1e; border-right: 1px solid #3a3a3a; }
+  .dark .editor pre { color: rgba(255,255,255,.80); }
+  .dark .editor .hl-mut { color: rgba(255,255,255,.40); }
+  .dark .editor .caretline { background: rgba(108,160,232,.14); }
+  .dark .editor .caret { background: #6ca0e8; }
+
+  /* ============ B. Кнопки: до / после, состояния ============ */
+  .bars-compare { display: flex; gap: 28px; align-items: flex-start; flex-wrap: wrap; }
+  .barcol { display: flex; flex-direction: column; align-items: center; gap: 8px; }
+  .barcol .cap { font-size: 12px; color: #666; }
+  .before-bar { width: 26px; border: 1px solid #c9c9d2; background: #f3f3f3;
+                display: flex; flex-direction: column; padding-top: 4px; }
+  .before-bar .bb { height: 30px; display: flex; align-items: center;
+                    justify-content: center; font-family: "Segoe UI Symbol";
+                    font-size: 15px; color: #5a5a5a; }
+  .before-bar .bb.on { background: #dcdcdc; }
+  .before-bar .bsep { height: 7px; display: flex; align-items: center; }
+  .before-bar .bsep::before { content:""; width:100%; height:1px; background:#ccc; }
+  .after-bar { width: 26px; border: 1px solid #c9c9d2; }
+
+  .states { display: flex; gap: 26px; flex-wrap: wrap; margin-top: 18px; }
+  .state { text-align: center; font-size: 12px; color: #666; }
+  .state .pill { width: 90px; height: 64px; border: 1px dashed #bbb; border-radius: 8px;
+                 display: flex; align-items: center; justify-content: center;
+                 margin-bottom: 6px; background: #f3f3f3; }
+
+  .btn-table { border-collapse: collapse; width: 100%; font-size: 13px; }
+  .btn-table th, .btn-table td { border: 1px solid #ccc; padding: 7px 12px; text-align: left;
+                                 vertical-align: middle; }
+  .btn-table th { background: #efeff4; }
+  .btn-table td.ic-cell { width: 46px; text-align: center; }
+  .btn-table td.st-cell { width: 130px; }
+
+  /* ============ D. Reader mode ============ */
+  .desktop { height: 540px; border-radius: 10px; position: relative; overflow: hidden;
+             background: linear-gradient(135deg, #33414f 0%, #232c36 55%, #1a2027 100%); }
+  .desktop::after { content: ""; position: absolute; left: 0; right: 0; bottom: 0; height: 34px;
+                    background: rgba(10,12,14,.55); }
+  .reader { position: absolute; left: 90px; right: 90px; top: 46px; bottom: 80px;
+            background: #f3f3f3; border: 1px solid rgba(0,0,0,.4);
+            box-shadow: 0 14px 44px rgba(0,0,0,.5); display: flex; flex-direction: column; }
+  .reader-drag { height: 28px; flex: none; display: flex; align-items: center; justify-content: center;
+                 font-size: 12px; color: rgba(0,0,0,.5); user-select: none; cursor: default;
+                 border-bottom: 1px solid #e2e2e2; }
+  .reader-body { flex: 1; overflow: hidden; }
+  .reader-hint { position: absolute; left: 104px; bottom: 46px; font-size: 12px;
+                 color: rgba(255,255,255,.85); background: rgba(0,0,0,.4);
+                 padding: 5px 12px; border-radius: 5px; }
+
+  /* ============ E. Спека ============ */
+  .spec { border-collapse: collapse; width: 100%; font-size: 13px; }
+  .spec th, .spec td { border: 1px solid #ccc; padding: 8px 12px; text-align: left;
+                       vertical-align: top; line-height: 1.45; }
+  .spec th { background: #efeff4; }
+  .spec td code { background: #e8e8ef; border-radius: 3px; padding: 1px 5px;
+                  font-size: 12px; font-family: Consolas, monospace; }
+  .spec .now { color: #8a4b4b; }
+  .spec .next { color: #2f6a3f; }
+  code.path { background: #e8e8ef; border-radius: 3px; padding: 1px 5px; font-size: 12px;
+              font-family: Consolas, monospace; }
+
+  ol.plan { font-size: 14px; line-height: 1.7; padding-left: 22px; }
+  ol.plan code { background: #e8e8ef; border-radius: 3px; padding: 1px 5px;
+                 font-size: 12.5px; font-family: Consolas, monospace; }
+</style>
+</head>
+<body>
+<!-- библиотека иконок: material-outline стиль, 24px сетка, stroke 1.8 -->
+<svg width="0" height="0" style="position:absolute">
+  <defs>
+    <symbol id="i-preview" viewBox="0 0 24 24">
+      <rect x="3.5" y="5" width="17" height="14" rx="1.2"/>
+      <path d="M12 5v14"/>
+    </symbol>
+    <symbol id="i-reader" viewBox="0 0 24 24">
+      <path d="M12 6.2C10.7 5 8.9 4.6 6 4.6H4.5v13.8H6c2.9 0 4.7.4 6 1.6 1.3-1.2 3.1-1.6 6-1.6h1.5V4.6H18c-2.9 0-4.7.4-6 1.6z"/>
+      <path d="M12 6.2v13.8"/>
+    </symbol>
+    <symbol id="i-focus" viewBox="0 0 24 24">
+      <circle cx="12" cy="12" r="3.4"/>
+      <path d="M12 3.5v3M12 17.5v3M3.5 12h3M17.5 12h3"/>
+    </symbol>
+    <symbol id="i-sync" viewBox="0 0 24 24">
+      <path d="M7.5 19.5v-14M7.5 5.5L5 8M7.5 5.5L10 8"/>
+      <path d="M16.5 4.5v14M16.5 18.5L14 16M16.5 18.5L19 16"/>
+    </symbol>
+    <symbol id="i-status" viewBox="0 0 24 24">
+      <path d="M4 6.2h16M4 10.1h16M4 14h11"/>
+      <path d="M4 17.7h16" style="stroke-width:2.8"/>
+    </symbol>
+    <symbol id="i-toc" viewBox="0 0 24 24">
+      <path d="M4.5 6.5h2M9.5 6.5h10M4.5 12h2M9.5 12h7.5M4.5 17.5h2M9.5 17.5h10"/>
+    </symbol>
+    <symbol id="i-export" viewBox="0 0 24 24">
+      <path d="M12 4v10M12 14l-3.5-3.5M12 14l3.5-3.5"/>
+      <path d="M5 17.5h14"/>
+    </symbol>
+    <symbol id="i-print" viewBox="0 0 24 24">
+      <path d="M7 8V4.5h10V8"/>
+      <rect x="4.5" y="8" width="15" height="6.5" rx="1"/>
+      <path d="M8 14.5V19.5h8V14.5"/>
+    </symbol>
+  </defs>
+</svg>
+
+<div class="wrap">
+
+<h1>MarkdownNative — полная реализация §10 (модель StackEdit)</h1>
+<p class="sub">Дизайн-макет для согласования <b>до</b> имплементации. Показаны обе темы, все компоненты
+панели, состояния кнопок и точные форматы статус-полосы. Токены — из AGENTS §10:
+фон #f3f3f3/#252525, базовый кегль 18px (адаптивно 17/16), ширина текста 990/910/830px,
+ButtonBar 26px слева, статус-полоса 20px снизу, TOC справа.</p>
+
+<!-- ================= A. Общий вид ================= -->
+<section>
+  <h2>A. Общий вид панели — светлая тема</h2>
+  <p class="note">Слева — редактор Notepad++ (для контекста), справа — панель плагина:
+  вертикальный ButtonBar 26px, живое превью, TOC-миникарта 220px, снизу статус-полоса 20px.
+  Наведите курсор на кнопки и строки TOC — состояния интерактивны.</p>
+  <div class="card">
+    <div class="frame light">
+      <div class="editor"><pre><span class="hl-h"># Заметки о релизе — v0.9</span>
+
+<span class="hl-mut">Живое превью обновляется по мере</span>
+<span class="hl-mut">ввода: от нажатия клавиши до</span>
+<span class="hl-mut">перерисовки — не более **100 мс**</span>
+<span class="hl-mut">для документа до 100 КБ.</span>
+
+<span class="hl-h">## Конвейер рендера</span>
+
+<span class="hl-mut">-</span> SCN_MODIFIED <span class="hl-mut">→ debounce 10 мс</span>
+<span class="hl-mut">-</span> парс markdown-it <span class="hl-mut">→ секции</span>
+<span class="hl-mut">- перерисовка изменённых секций</span>
+
+<span class="hl-h">### Константы</span>
+
+kEditorChangeDebounceMs = 10
+kRenderDebounceMs = 25
+
+<span class="hl-mut">- [x]</span> посекционный скролл-синк
+<span class="caretline"><span class="hl-mut">- [ ]</span> подсветка исходника<span class="caret"></span></span>
+<span class="hl-mut">&gt; Бюджет WYSIWYG — часть DoD</span></pre></div>
+      <div class="panel">
+        <div class="bar" title="ButtonBar 26px">
+          <div class="btn on" title="Toggle side preview"><svg class="ic"><use href="#i-preview"/></svg></div>
+          <div class="btn" title="Reader mode"><svg class="ic"><use href="#i-reader"/></svg></div>
+          <div class="btn" title="Focus mode"><svg class="ic"><use href="#i-focus"/></svg></div>
+          <div class="btn on" title="Synchronized scrolling"><svg class="ic"><use href="#i-sync"/></svg></div>
+          <div class="btn on" title="Status bar"><svg class="ic"><use href="#i-status"/></svg></div>
+          <div class="btn on" title="Table of contents"><svg class="ic"><use href="#i-toc"/></svg></div>
+          <div class="sep"></div>
+          <div class="btn" title="Export as HTML"><svg class="ic"><use href="#i-export"/></svg></div>
+          <div class="btn" title="Print"><svg class="ic"><use href="#i-print"/></svg></div>
+        </div>
+        <div class="preview">
+          <div class="md">
+            <h1>Заметки о релизе — v0.9</h1>
+            <p>Живое превью обновляется по мере ввода: от нажатия клавиши до перерисовки
+            проходит не более <strong>100 мс</strong> для документа до 100 КБ.</p>
+            <h2>Конвейер рендера</h2>
+            <ul>
+              <li><code>SCN_MODIFIED</code> → debounce 10 мс</li>
+              <li>парс markdown-it → секции</li>
+              <li>перерисовка только изменённых секций</li>
+            </ul>
+            <h3>Константы</h3>
+            <p><code>kEditorChangeDebounceMs</code> = 10, <code>kRenderDebounceMs</code> = 25</p>
+            <ul class="task">
+              <li><input type="checkbox" checked disabled> посекционный скролл-синк</li>
+              <li><input type="checkbox" disabled> подсветка исходника</li>
+            </ul>
+            <blockquote>Бюджет WYSIWYG — часть Definition of Done.</blockquote>
+            <table>
+              <tr><th>Константа</th><th>Значение</th></tr>
+              <tr><td><code>kMeasureDebounceMs</code></td><td>500</td></tr>
+              <tr><td><code>kScrollAnimMs</code></td><td>100</td></tr>
+            </table>
+            <hr>
+          </div>
+        </div>
+        <div class="toc">
+          <div class="hdr">Содержание</div>
+          <div class="row lv1 active">Заметки о релизе — v0.9</div>
+          <div class="row lv2">Конвейер рендера</div>
+          <div class="row lv3">Константы</div>
+          <div class="row lv2">Скролл-синхронизация</div>
+          <div class="row lv2">Экспорт HTML</div>
+        </div>
+        <div class="statusbar">
+          <div><b>Markdown:</b> 1 932 bytes, 214 words, 58 lines, Ln 12, Col 7</div>
+          <div><b>HTML:</b> 8 412 characters, 231 words, 34 paragraphs</div>
+        </div>
+      </div>
+    </div>
+  </div>
+</section>
+
+<section>
+  <h2>A′. Та же панель — тёмная тема</h2>
+  <p class="note">Переключается по <code>NPPN_DARKMODECHANGED</code>; фон превью #252525,
+  акцент холоднее (#6ca0e8), разделители #3a3a3a. Редактор показан в тёмных стилях N++.</p>
+  <div class="card">
+    <div class="frame dark">
+      <div class="editor"><pre><span class="hl-h"># Заметки о релизе — v0.9</span>
+
+<span class="hl-mut">Живое превью обновляется по мере</span>
+<span class="hl-mut">ввода: от нажатия клавиши до</span>
+<span class="hl-mut">перерисовки — не более **100 мс**</span>
+<span class="hl-mut">для документа до 100 КБ.</span>
+
+<span class="hl-h">## Конвейер рендера</span>
+
+<span class="hl-mut">-</span> SCN_MODIFIED <span class="hl-mut">→ debounce 10 мс</span>
+<span class="hl-mut">-</span> парс markdown-it <span class="hl-mut">→ секции</span>
+<span class="hl-mut">- перерисовка изменённых секций</span>
+
+<span class="hl-h">### Константы</span>
+
+kEditorChangeDebounceMs = 10
+kRenderDebounceMs = 25
+
+<span class="hl-mut">- [x]</span> посекционный скролл-синк
+<span class="caretline"><span class="hl-mut">- [ ]</span> подсветка исходника<span class="caret"></span></span>
+<span class="hl-mut">&gt; Бюджет WYSIWYG — часть DoD</span></pre></div>
+      <div class="panel">
+        <div class="bar">
+          <div class="btn on"><svg class="ic"><use href="#i-preview"/></svg></div>
+          <div class="btn"><svg class="ic"><use href="#i-reader"/></svg></div>
+          <div class="btn"><svg class="ic"><use href="#i-focus"/></svg></div>
+          <div class="btn on"><svg class="ic"><use href="#i-sync"/></svg></div>
+          <div class="btn on"><svg class="ic"><use href="#i-status"/></svg></div>
+          <div class="btn on"><svg class="ic"><use href="#i-toc"/></svg></div>
+          <div class="sep"></div>
+          <div class="btn"><svg class="ic"><use href="#i-export"/></svg></div>
+          <div class="btn"><svg class="ic"><use href="#i-print"/></svg></div>
+        </div>
+        <div class="preview">
+          <div class="md">
+            <h1>Заметки о релизе — v0.9</h1>
+            <p>Живое превью обновляется по мере ввода: от нажатия клавиши до перерисовки
+            проходит не более <strong>100 мс</strong> для документа до 100 КБ.</p>
+            <h2>Конвейер рендера</h2>
+            <ul>
+              <li><code>SCN_MODIFIED</code> → debounce 10 мс</li>
+              <li>парс markdown-it → секции</li>
+              <li>перерисовка только изменённых секций</li>
+            </ul>
+            <h3>Константы</h3>
+            <p><code>kEditorChangeDebounceMs</code> = 10, <code>kRenderDebounceMs</code> = 25</p>
+            <ul class="task">
+              <li><input type="checkbox" checked disabled> посекционный скролл-синк</li>
+              <li><input type="checkbox" disabled> подсветка исходника</li>
+            </ul>
+            <blockquote>Бюджет WYSIWYG — часть Definition of Done.</blockquote>
+            <table>
+              <tr><th>Константа</th><th>Значение</th></tr>
+              <tr><td><code>kMeasureDebounceMs</code></td><td>500</td></tr>
+              <tr><td><code>kScrollAnimMs</code></td><td>100</td></tr>
+            </table>
+            <hr>
+          </div>
+        </div>
+        <div class="toc">
+          <div class="hdr">Содержание</div>
+          <div class="row lv1 active">Заметки о релизе — v0.9</div>
+          <div class="row lv2">Конвейер рендера</div>
+          <div class="row lv3">Константы</div>
+          <div class="row lv2">Скролл-синхронизация</div>
+          <div class="row lv2">Экспорт HTML</div>
+        </div>
+        <div class="statusbar">
+          <div><b>Markdown:</b> 1 932 bytes, 214 words, 58 lines, Ln 12, Col 7</div>
+          <div><b>HTML:</b> 8 412 characters, 231 words, 34 paragraphs</div>
+        </div>
+      </div>
+    </div>
+  </div>
+</section>
+
+<!-- ================= B. Кнопки ================= -->
+<section>
+  <h2>B. ButtonBar — «сейчас» и «будет»</h2>
+  <p class="note">Сейчас кнопки — текстовые глифы Segoe UI Symbol 15px (▤ ☷ ⌖ ⇅ ≡ ☰ ⤳ ⎙):
+  разнобойный вес штрихов, «страшный» вид. Полная реализация — векторные иконки
+  material-outline (в C++ рисуются через GDI+ <code>GraphicsPath</code>, чёткие на любом DPI,
+  без PNG-ассетов и без новых зависимостей), состояния idle/hover/toggled с акцентной
+  подсветкой, аккуратный разделитель.</p>
+  <div class="bars-compare">
+    <div class="barcol">
+      <div class="before-bar">
+        <div class="bb on">▤</div><div class="bb">☷</div><div class="bb">⌖</div>
+        <div class="bb on">⇅</div><div class="bb on">≡</div><div class="bb on">☰</div>
+        <div class="bsep"></div><div class="bb">⤳</div><div class="bb">⎙</div>
+      </div>
+      <div class="cap">сейчас (глифы шрифта)</div>
+    </div>
+    <div class="barcol">
+      <div class="after-bar light" style="display:flex;flex-direction:column;padding-top:4px;border-radius:0;">
+        <div class="btn on"><svg class="ic"><use href="#i-preview"/></svg></div>
+        <div class="btn"><svg class="ic"><use href="#i-reader"/></svg></div>
+        <div class="btn"><svg class="ic"><use href="#i-focus"/></svg></div>
+        <div class="btn on"><svg class="ic"><use href="#i-sync"/></svg></div>
+        <div class="btn on"><svg class="ic"><use href="#i-status"/></svg></div>
+        <div class="btn on"><svg class="ic"><use href="#i-toc"/></svg></div>
+        <div class="sep"></div>
+        <div class="btn"><svg class="ic"><use href="#i-export"/></svg></div>
+        <div class="btn"><svg class="ic"><use href="#i-print"/></svg></div>
+      </div>
+      <div class="cap">будет (вектор, светлая)</div>
+    </div>
+    <div class="barcol">
+      <div class="after-bar dark" style="display:flex;flex-direction:column;padding-top:4px;border-radius:0;">
+        <div class="btn on"><svg class="ic"><use href="#i-preview"/></svg></div>
+        <div class="btn"><svg class="ic"><use href="#i-reader"/></svg></div>
+        <div class="btn"><svg class="ic"><use href="#i-focus"/></svg></div>
+        <div class="btn on"><svg class="ic"><use href="#i-sync"/></svg></div>
+        <div class="btn on"><svg class="ic"><use href="#i-status"/></svg></div>
+        <div class="btn on"><svg class="ic"><use href="#i-toc"/></svg></div>
+        <div class="sep"></div>
+        <div class="btn"><svg class="ic"><use href="#i-export"/></svg></div>
+        <div class="btn"><svg class="ic"><use href="#i-print"/></svg></div>
+      </div>
+      <div class="cap">будет (вектор, тёмная)</div>
+    </div>
+  </div>
+
+  <table class="btn-table" style="margin-top:24px">
+    <tr><th></th><th>Кнопка (tooltip)</th><th>Действие</th><th>Состояние «включено»</th></tr>
+    <tr><td class="ic-cell"><svg class="ic"><use href="#i-preview"/></svg></td>
+        <td>Toggle side preview</td><td>показ/скрытие панели превью</td>
+        <td class="st-cell">панель видна — акцентная подложка</td></tr>
+    <tr><td class="ic-cell"><svg class="ic"><use href="#i-reader"/></svg></td>
+        <td>Reader mode</td><td>превью в плавающее окно, Esc — назад в док</td>
+        <td class="st-cell">активен режим читалки</td></tr>
+    <tr><td class="ic-cell"><svg class="ic"><use href="#i-focus"/></svg></td>
+        <td>Focus mode</td><td>каретка держится в центре viewport (<code>SCI_SETYCARETPOLICY</code>)</td>
+        <td class="st-cell">режим фокуса включён</td></tr>
+    <tr><td class="ic-cell"><svg class="ic"><use href="#i-sync"/></svg></td>
+        <td>Synchronized scrolling</td><td>посекционная двунаправленная синхронизация (§5.4)</td>
+        <td class="st-cell">скролл-синк включён</td></tr>
+    <tr><td class="ic-cell"><svg class="ic"><use href="#i-status"/></svg></td>
+        <td>Status bar</td><td>показ/скрытие статус-полосы</td>
+        <td class="st-cell">полоса видна</td></tr>
+    <tr><td class="ic-cell"><svg class="ic"><use href="#i-toc"/></svg></td>
+        <td>Table of contents</td><td>показ/скрытие TOC-миникарты</td>
+        <td class="st-cell">TOC виден</td></tr>
+    <tr><td class="ic-cell"><svg class="ic"><use href="#i-export"/></svg></td>
+        <td>Export as HTML</td><td>автономный HTML, CSS инлайном, чекбоксы disabled</td>
+        <td class="st-cell">— (мгновенное действие)</td></tr>
+    <tr><td class="ic-cell"><svg class="ic"><use href="#i-print"/></svg></td>
+        <td>Print</td><td>системный диалог печати</td>
+        <td class="st-cell">— (мгновенное действие)</td></tr>
+  </table>
+
+  <div class="states">
+    <div class="state"><div class="pill"><div class="btn"><svg class="ic"><use href="#i-reader"/></svg></div></div>idle</div>
+    <div class="state"><div class="pill"><div class="btn" style="background:rgba(0,0,0,.07)"><svg class="ic"><use href="#i-reader"/></svg></div></div>hover</div>
+    <div class="state"><div class="pill"><div class="btn on"><svg class="ic"><use href="#i-reader"/></svg></div></div>toggled (вкл)</div>
+    <div class="state"><div class="pill dark"><div class="btn on"><svg class="ic"><use href="#i-reader"/></svg></div></div>toggled, тёмная</div>
+  </div>
+</section>
+
+<!-- ================= C. Статус-полоса ================= -->
+<section>
+  <h2>C. Статус-полоса — точный формат §10</h2>
+  <p class="note">20px, 12px шрифт, табличные цифры (цифры не «пляшут» при обновлении).
+  Слева — статистика Markdown, справа — HTML из <code>previewStats</code> превью.
+  При выделении обе стороны показывают <span style="color:#3a6ea5">[selection]</span>-статистику.
+  Крайние случаи обрезаются многоточием, не ломая вёрстку.</p>
+  <div class="card" style="padding:0">
+    <div style="display:flex;justify-content:space-between;align-items:center;height:34px;padding:0 12px;font-size:12px;font-variant-numeric:tabular-nums;background:#f3f3f3;border-bottom:1px solid #d8d8d8">
+      <div><b>Markdown:</b> 1 932 bytes, 214 words, 58 lines, Ln 12, Col 7</div>
+      <div><b>HTML:</b> 8 412 characters, 231 words, 34 paragraphs</div>
+    </div>
+    <div style="display:flex;justify-content:space-between;align-items:center;height:34px;padding:0 12px;font-size:12px;font-variant-numeric:tabular-nums;background:#f3f3f3;border-bottom:1px solid #d8d8d8">
+      <div><b>Markdown <span style="color:#3a6ea5">[selection]</span>:</b> 48 bytes, 6 words, 2 lines</div>
+      <div><b>HTML <span style="color:#3a6ea5">[selection]</span>:</b> 214 characters, 7 words, 1 paragraph</div>
+    </div>
+    <div style="display:flex;justify-content:space-between;align-items:center;height:34px;padding:0 12px;font-size:12px;font-variant-numeric:tabular-nums;background:#252525;color:rgba(255,255,255,.64);border-bottom:1px solid #3a3a3a">
+      <div><b>Markdown:</b> 1 932 bytes, 214 words, 58 lines, Ln 12, Col 7</div>
+      <div><b>HTML:</b> 8 412 characters, 231 words, 34 paragraphs</div>
+    </div>
+  </div>
+</section>
+
+<!-- ================= D. Reader mode ================= -->
+<section>
+  <h2>D. Reader mode — плавающее окно</h2>
+  <p class="note">Кнопка «читалка» выносит превью в безрамочное окно (~80% рабочей области,
+  перетаскивание за верхнюю полосу 28px, минимальный размер с учётом DPI). Esc или закрытие
+  возвращают превью в док-панель, фокус — обратно в редактор.</p>
+  <div class="card">
+    <div class="desktop">
+      <div class="reader">
+        <div class="reader-drag">⋮⋮&nbsp;&nbsp;MarkdownNative — Reader mode&nbsp;&nbsp;⋮⋮</div>
+        <div class="reader-body light" style="height:auto">
+          <div class="md" style="padding:20px 36px 0">
+            <h1>Заметки о релизе — v0.9</h1>
+            <p>Живое превью обновляется по мере ввода: от нажатия клавиши до перерисовки
+            проходит не более <strong>100 мс</strong> для документа до 100 КБ.</p>
+            <h2>Конвейер рендера</h2>
+            <ul>
+              <li><code>SCN_MODIFIED</code> → debounce 10 мс</li>
+              <li>парс markdown-it → секции</li>
+            </ul>
+          </div>
+        </div>
+      </div>
+      <div class="reader-hint">Esc — вернуть панель в док</div>
+    </div>
+  </div>
+</section>
+
+<!-- ================= E. Спецификация изменений ================= -->
+<section>
+  <h2>E. Что именно меняется в коде</h2>
+  <table class="spec">
+    <tr><th>Компонент</th><th>Сейчас</th><th>Полная реализация §10</th><th>Файлы</th></tr>
+    <tr>
+      <td><b>Иконки бара</b></td>
+      <td class="now">глифы Segoe UI Symbol 15px (▤ ☷ ⌖ ⇅ ≡ ☰), разнобойный вид</td>
+      <td class="next">векторные material-outline иконки 16px, рисуются GDI+
+      (<code>GraphicsPath</code>, AntiAlias), масштаб по DPI; единый вес штриха</td>
+      <td><code class="path">src/render/icons.{h,cpp}</code> (новый),
+      <code class="path">src/render/button_bar.cpp</code></td>
+    </tr>
+    <tr>
+      <td><b>Состояния кнопок</b></td>
+      <td class="now">инверсия цвета у включённых, простая рамка</td>
+      <td class="next">idle / hover / pressed / toggled: акцентная подложка 22×26,
+      скруглённые углы, hover-подложка, разделитель 7px</td>
+      <td><code class="path">src/render/button_bar.cpp</code></td>
+    </tr>
+    <tr>
+      <td><b>Типографика превью</b></td>
+      <td class="now">база 17px, без адаптива</td>
+      <td class="next">база <b>18px</b>, адаптив 17px (&lt;1100px) / 16px (&lt;950px) — те же
+      брейкпоинты, что у ширин 990/910/830; пропорции заголовков и отступы как в StackEdit</td>
+      <td><code class="path">resources/preview/index.html</code></td>
+    </tr>
+    <tr>
+      <td><b>Статус-полоса</b></td>
+      <td class="now">обе стороны, но HTML-статистика не читается целиком, обычные цифры</td>
+      <td class="next">точный формат §10 с <b>[selection]</b>-вариантом, tabular-nums,
+      HTML-статистика из <code>previewStats</code>, обрезка с многоточием</td>
+      <td><code class="path">src/render/status_bar.cpp</code>,
+      <code class="path">src/render/content_pipeline.cpp</code></td>
+    </tr>
+    <tr>
+      <td><b>TOC</b></td>
+      <td class="now">плоский список, клик скроллит обе панели</td>
+      <td class="next">+ отступы по уровню (14px/уровень, уровни 1–3), заголовок «Содержание»,
+      <b>подсветка активной секции</b> (scroll-spy по editorScrolled/previewScrolled),
+      hover-подложка, акцентная полоса слева</td>
+      <td><code class="path">src/render/toc_panel.cpp</code>,
+      <code class="path">src/render/preview_panel.cpp</code></td>
+    </tr>
+    <tr>
+      <td><b>Темы/рамки</b></td>
+      <td class="now">токены bg #f3f3f3/#252525 уже есть, разделители грубые</td>
+      <td class="next">тонкие hairline-границы (#d8d8d8/#3a3a3a) бара, TOC, статуса;
+      согласование с тёмным режимом N++ (<code>NPPN_DARKMODECHANGED</code>)</td>
+      <td><code class="path">src/render/button_bar.cpp</code>,
+      <code class="path">src/render/toc_panel.cpp</code>,
+      <code class="path">src/render/status_bar.cpp</code></td>
+    </tr>
+    <tr>
+      <td><b>Reader mode</b></td>
+      <td class="now">уже реализован (плавающее окно, Esc, DPI-минимум)</td>
+      <td class="next">полоса перетаскивания визуально выделена, подсказка «Esc — вернуть
+      в док», без прочих изменений</td>
+      <td><code class="path">src/render/reader_window.cpp</code></td>
+    </tr>
+    <tr>
+      <td><b>Экспорт / печать</b></td>
+      <td class="now">уже реализованы (кнопки в баре)</td>
+      <td class="next">только новые иконки и состояния, логика не меняется</td>
+      <td><code class="path">src/render/button_bar.cpp</code></td>
+    </tr>
+  </table>
+
+  <p class="note" style="margin-top:18px">Логика не затрагивается: раскладка панели, метрики
+  (26/30/20/220px), клавиатурная навигация, колесо, тултипы, хоткеи, протокол C++↔JS —
+  всё остаётся как есть. Это визуальный слой + типографика + scroll-spy.</p>
+
+  <h2 style="margin-top:28px">План работ (после согласования)</h2>
+  <ol class="plan">
+    <li><code>src/render/icons.{h,cpp}</code>: GDI+ векторные иконки (8 шт), инициализация
+    GDI+ в панели, отрисовка с масштабом по DPI;</li>
+    <li><code>button_bar.cpp</code>: состояния idle/hover/pressed/toggled, акцентные
+    подложки, разделитель, hairline-границы;</li>
+    <li><code>resources/preview/index.html</code>: база 18px + адаптив 17/16, пропорции
+    заголовков и отступы StackEdit;</li>
+    <li><code>status_bar.cpp</code>: формат §10 + <code>[selection]</code>, tabular-nums,
+    подключение HTML-статистики;</li>
+    <li><code>toc_panel.cpp</code>: уровни, scroll-spy активная секция, hover, заголовок;</li>
+    <li>сборка x64/x86 (/W4) → ctest → деплой Release в Program Files → живая проверка
+    (лог renderMs, GDI-стабильность) → CHANGELOG/HANDOFF → кросс-ревью
+    (astra-team/DeepSeek-v4.1-Flash-1017 и astra-team/Ergo).</li>
+  </ol>
+</section>
+
+</div>
+</body>
+</html>
