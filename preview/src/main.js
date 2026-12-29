@@ -193,8 +193,21 @@ function reportPreviewScroll() {
   if (now - state.lastPreviewScrollReportAt < kScrollThrottleMs) return;
   state.lastPreviewScrollReportAt = now;
   const { sectionIdx, posInSection } = scrollTopToSectionCoords(window.scrollY);
+  // MDN: §10 full — scroll-spy: the last heading at/above the viewport
+  // anchor drives the TOC's active-row highlight (empty string = none).
+  const anchorY = window.scrollY + window.innerHeight * kScrollAnchorFraction;
+  let activeHeading = '';
+  state.container
+    .querySelectorAll('h1,h2,h3,h4,h5,h6')
+    .forEach((h) => {
+      if (h.id && h.getBoundingClientRect().top <= anchorY) {
+        activeHeading = h.id;
+      }
+    });
   state.bridge.postMessage(
-    JSON.stringify(coreMessages.previewScrolled(sectionIdx, posInSection)),
+    JSON.stringify(
+      coreMessages.previewScrolled(sectionIdx, posInSection, activeHeading),
+    ),
   );
 }
 

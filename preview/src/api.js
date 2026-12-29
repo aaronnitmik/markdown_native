@@ -64,11 +64,14 @@ export const coreMessages = {
     toc: payload.toc, // [{level, title, slug}]
     previewStats: payload.previewStats, // {characters, words, paragraphs}
   }),
-  previewScrolled: (sectionIdx, posInSection) => ({
+  previewScrolled: (sectionIdx, posInSection, activeHeading) => ({
     type: 'previewScrolled',
     v: PROTOCOL_VERSION,
     sectionIdx,
     posInSection,
+    // MDN: §10 full — scroll-spy: the id of the last heading above the
+    // viewport anchor (drives the TOC active-row highlight). '' = none.
+    activeHeading: activeHeading || '',
   }),
   taskToggle: (offset, checked) => ({
     type: 'taskToggle',
