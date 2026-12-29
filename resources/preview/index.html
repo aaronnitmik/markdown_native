@@ -67,12 +67,9 @@
     white-space: pre-line;
     overflow-wrap: anywhere;
   }
-  #mdn-status {
-    position: fixed; bottom: 0; left: 0; right: 0; height: 20px;
-    background: #007acc; color: #fff; font-size: 12px;
-    display: flex; align-items: center; padding: 0 12px; gap: 16px;
-    white-space: nowrap; overflow: hidden;
-  }
+  /* MDN: review2-flash P1 — #mdn-status removed: the C++ status bar
+     (status_bar.cpp) is the single statistics strip in §10. The HTML strip
+     double-painted a second blue bar below it. */
   /* MDN: backlog P1.4 — printing (system print dialog) and print preview.
      The fixed status bar and the dark token set must not leak onto paper:
      force light tokens, hide the status bar, drop the preview width/padding,
@@ -80,7 +77,6 @@
   @media print {
     :root, html[data-theme="dark"] { --bg: #fff; --fg: #000; --border: #bbb; }
     html, body { background: #fff; color: #000; }
-    #mdn-status { display: none; }
     #mdn-preview-content { max-width: none; padding: 0; }
     .mdn-section pre { white-space: pre-wrap; overflow: visible; }
     .mdn-section pre code { white-space: pre-wrap; }
@@ -90,10 +86,6 @@
 </head>
 <body>
 <div id="mdn-preview-content"></div>
-<div id="mdn-status">
-  <span id="mdn-status-md">Markdown</span>
-  <span id="mdn-status-html">HTML</span>
-</div>
 <script src="mdn-preview.js"></script>
 <!-- MDN: audit fix — bootstrap moved to boot.js: the CSP no longer allows
      inline scripts, so the page carries NO inline script/style handlers. -->

@@ -22,11 +22,9 @@
   window.mdnPreview.boot(document.getElementById('mdn-preview-content'), bridge, {
     theme: document.documentElement.dataset.theme,
   });
-  // MDN: status bar update hook (StackEdit StatusBar behavior).
-  window.mdnPreviewStatus = (mdText, htmlStats) => {
-    const md = document.getElementById('mdn-status-md');
-    const html = document.getElementById('mdn-status-html');
-    if (md && mdText) md.textContent = mdText;
-    if (html && htmlStats) html.textContent = htmlStats;
-  };
+  // MDN: review2-flash P1 — the #mdn-status host-page strip was removed (the
+  // C++ status bar owns §10 statistics now), so the mdnPreviewStatus hook
+  // has nothing to write to. Kept as a no-op for API compatibility with
+  // older bundles that still call it.
+  window.mdnPreviewStatus = () => {};
 })();

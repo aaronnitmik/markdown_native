@@ -40,6 +40,10 @@ export const hostMessages = {
     posInSection,
   }),
   setTheme: (theme) => ({ type: 'setTheme', v: PROTOCOL_VERSION, theme }),
+  // MDN: review2-flash P1 — the C++ TOC panel sends this when the user
+  // clicks a heading entry; the preview scrolls the section into view
+  // (the §10 "click TOC scrolls both panes" half that lives in the web).
+  scrollToAnchor: (id) => ({ type: 'scrollToAnchor', v: PROTOCOL_VERSION, id }),
   requestExport: () => ({ type: 'requestExport', v: PROTOCOL_VERSION }),
   // MDN: Fix 5 (review-ergo-5 blocker 2) — dedicated notice channel; the
   // preview clears its sections and shows `text` in one .mdn-notice element.

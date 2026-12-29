@@ -488,6 +488,13 @@ async function exportCurrentDocument() {
   const container = state.container;
   const doc = container && container.ownerDocument;
   if (!container || !doc) return;
+  // MDN: Fix 5 (review-flash-6 major) — the host gates export on its own
+  // encoding checks, but the notice may have arrived AFTER that gate (race
+  // with a pending push). Never write the encoding notice as a document.
+  if (state.noticeEl) {
+    console.warn('[mdn-preview] export refused: encoding notice is visible');
+    return;
+  }
   const body = container.cloneNode(true);
   // MDN: checkboxes stay clickable in the preview, disabled in the export.
   body.querySelectorAll('input[type="checkbox"]').forEach((input) => {
@@ -555,6 +562,14 @@ export function boot(container, bridge, options = {}) {
         applyPreviewScroll(msg.sectionIdx, msg.posInSection);
       } else if (msg.type === 'setTheme') {
         applyTheme(msg.theme);
+      } else if (msg.type === 'scrollToAnchor') {
+        // MDN: review2-flash P1 — the C++ TOC panel clicked a heading: the
+        // editor half already scrolled Scintilla; this is the preview half
+        // of the §10 "click TOC scrolls both panes" contract. scrollToAnchor
+        // (link-click path) animates to the element with this id.
+        if (typeof msg.id === 'string' && msg.id) {
+          scrollToAnchor(state.container, msg.id);
+        }
       } else if (msg.type === 'requestExport') {
         // MDN: backlog P1.4 — export the current render (host waits for
         // exportHtml; C++ owns the save dialog and the file write).
