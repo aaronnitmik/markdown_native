@@ -36,6 +36,7 @@
 
 #include "main/plugin.h"
 #include "npp/npp_plugin_api.h"
+#include "render/icons.h"
 #include "render/preview_panel.h"
 #include "render/reader_window.h"
 #include "render/webview2_loader.h"
@@ -144,7 +145,7 @@ bool activeToc() {
 }
 
 struct ButtonSpec {
-    wchar_t glyph;          // drawn with the panel font (icons come later)
+    IconId icon;             // vector icon (§10 full; glyph was the fallback)
     const wchar_t* tooltip; // shown on hover
     bool (*active)();       // nullptr → action button, no active state
     void (*command)();      // nullptr → separator row
@@ -152,18 +153,18 @@ struct ButtonSpec {
 
 const ButtonSpec kButtons[] = {
     // Toggles first, matching StackEdit's bar order (§10).
-    {L'\x25A4', L"Show Preview Panel", &isPanelVisible, &cmdPanel},
-    {L'\x2637', L"Reader Mode", &readerWindowActive, &cmdReader},
-    {L'\x2316', L"Focus Mode", &focusModeActive, &cmdFocus},
-    {L'\x21C5', L"Synchronized Scrolling", &activeScrollSync, &cmdScrollSync},
+    {IconId::PanelToggle, L"Show Preview Panel", &isPanelVisible, &cmdPanel},
+    {IconId::ReaderMode, L"Reader Mode", &readerWindowActive, &cmdReader},
+    {IconId::FocusMode, L"Focus Mode", &focusModeActive, &cmdFocus},
+    {IconId::ScrollSync, L"Synchronized Scrolling", &activeScrollSync, &cmdScrollSync},
     // MDN: review2-flash P2 — tooltip names match the menu items verbatim
     // (plugin.cpp): "Status Bar" / "Table of Contents", not "Toggle …".
-    {L'\x2261', L"Status Bar", &activeStatusBar, &cmdStatusBar},
-    {L'\x2630', L"Table of Contents", &activeToc, &cmdToc},
+    {IconId::StatusBar, L"Status Bar", &activeStatusBar, &cmdStatusBar},
+    {IconId::Toc, L"Table of Contents", &activeToc, &cmdToc},
     // Separator before the export/print actions.
-    {L'\0', nullptr, nullptr, nullptr},
-    {L'\x2B73', L"Export as HTML...", nullptr, &cmdExport},
-    {L'\x2399', L"Print Rendered Document...", nullptr, &cmdPrint},
+    {IconId::PanelToggle, nullptr, nullptr, nullptr},
+    {IconId::ExportHtml, L"Export as HTML...", nullptr, &cmdExport},
+    {IconId::Print, L"Print Rendered Document...", nullptr, &cmdPrint},
 };
 
 int totalHeight() {
@@ -276,8 +277,15 @@ void paintBar(HDC hdc, const RECT& rc) {
     // Same tokens as the host page (index.html): light #f3f3f3 / dark #252525.
     const bool dark = previewDarkMode();
     const COLORREF back = dark ? RGB(0x25, 0x25, 0x25) : RGB(0xF3, 0xF3, 0xF3);
-    const COLORREF border = dark ? RGB(0x44, 0x44, 0x44) : RGB(0xDD, 0xDD, 0xDD);
+    // MDN: §10 full — hairline divider against the preview area (the old
+    // #ddd/#444 border color was visually heavy next to the thin TOC/status
+    // separators).
+    const COLORREF border = dark ? RGB(0x3A, 0x3A, 0x3A) : RGB(0xD8, 0xD8, 0xD8);
     const COLORREF fg = dark ? RGB(0xDD, 0xDD, 0xDD) : RGB(0x33, 0x33, 0x33);
+    // MDN: §10 full — StackEdit-style accent (blue) for the toggled state;
+    // idle icons are muted, toggled icons take the accent color.
+    const COLORREF iconIdle = dark ? RGB(0xB8, 0xB8, 0xB8) : RGB(0x6E, 0x6E, 0x6E);
+    const COLORREF accent = dark ? RGB(0x6C, 0xA0, 0xE8) : RGB(0x3A, 0x6E, 0xA5);
     const HBRUSH brush = CreateSolidBrush(back);
     FillRect(hdc, &rc, brush);
     DeleteObject(brush);
@@ -290,12 +298,10 @@ void paintBar(HDC hdc, const RECT& rc) {
     DeleteObject(pen);
 
     SetBkMode(hdc, TRANSPARENT);
-    // MDN: review2-flash P1 — tofu glyphs: the button characters are
-    // Unicode symbol codepoints (\x25A4, \x2637, …) that the default GUI
-    // font (MS Shell Dlg / Tahoma fallback chain) does not cover on a clean
-    // Windows. "Segoe UI Symbol" is inbox on Win10/11 and covers them all;
-    // font linking picks it up automatically once the base face exists.
-    // Leaked on purpose ONCE per process: the bar paints on hover/move.
+    // MDN: review2-flash P1 — tofu glyphs: fallback font when GDI+ is not
+    // available (see iconsGdiplusAvailable). "Segoe UI Symbol" is inbox on
+    // Win10/11 and covers the old symbol codepoints. Leaked on purpose ONCE
+    // per process: the bar paints on hover/move.
     static HFONT s_symbolFont = [] {
         const UINT dpi = utils::windowDpi(g_bar);
         const int height = -MulDiv(15, static_cast<int>(dpi),
@@ -305,15 +311,20 @@ void paintBar(HDC hdc, const RECT& rc) {
                            CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY,
                            DEFAULT_PITCH | FF_DONTCARE, L"Segoe UI Symbol");
     }();
-    const HGDIOBJ oldFont = SelectObject(hdc, s_symbolFont);
-    // MDN: review2-flash P2 — GDI cache: the pens/brushes below were
+    const bool vectorIcons = iconsGdiplusAvailable();
+    const HGDIOBJ oldFont = vectorIcons ? nullptr
+                                        : SelectObject(hdc, s_symbolFont);
+    // MDN: review2-flash P2 — GDI+ cache: the pens/brushes below were
     // created and deleted on EVERY paint row (hover repaints ~60/s). Cache
     // them per theme: destroyed and re-created when `dark` flips.
     struct GdiCache {
         HPEN sepPen = nullptr;
         HBRUSH hoverBrush = nullptr;
         HBRUSH pressedBrush = nullptr;
-        HBRUSH onBrush = nullptr;
+        // MDN: §10 full — accent-tinted backgrounds for toggled buttons
+        // (replaces the old solid blue underline bar).
+        HBRUSH accentSoftBrush = nullptr;
+        HBRUSH accentSoft2Brush = nullptr;
         bool darkInit = false;
         void ensure(bool dark) {
             if (darkInit == dark && sepPen != nullptr) {
@@ -323,7 +334,8 @@ void paintBar(HDC hdc, const RECT& rc) {
                 DeleteObject(sepPen);
                 DeleteObject(hoverBrush);
                 DeleteObject(pressedBrush);
-                DeleteObject(onBrush);
+                DeleteObject(accentSoftBrush);
+                DeleteObject(accentSoft2Brush);
             }
             sepPen = CreatePen(PS_SOLID, 1,
                                dark ? RGB(0x46, 0x46, 0x46)
@@ -332,7 +344,11 @@ void paintBar(HDC hdc, const RECT& rc) {
                                                : RGB(0xE4, 0xE4, 0xE4));
             pressedBrush = CreateSolidBrush(dark ? RGB(0x48, 0x48, 0x48)
                                                  : RGB(0xD0, 0xD0, 0xD0));
-            onBrush = CreateSolidBrush(RGB(0x00, 0x7A, 0xCC));
+            // §10 full: 16%/26% accent tint for toggled/toggled+hover.
+            accentSoftBrush = CreateSolidBrush(
+                dark ? RGB(0x2E, 0x3F, 0x59) : RGB(0xE1, 0xEA, 0xF4));
+            accentSoft2Brush = CreateSolidBrush(
+                dark ? RGB(0x39, 0x4E, 0x6C) : RGB(0xD2, 0xE0, 0xEF));
             darkInit = dark;
         }
         ~GdiCache() {
@@ -340,7 +356,8 @@ void paintBar(HDC hdc, const RECT& rc) {
                 DeleteObject(sepPen);
                 DeleteObject(hoverBrush);
                 DeleteObject(pressedBrush);
-                DeleteObject(onBrush);
+                DeleteObject(accentSoftBrush);
+                DeleteObject(accentSoft2Brush);
             }
         }
     };
@@ -352,6 +369,9 @@ void paintBar(HDC hdc, const RECT& rc) {
     IntersectClipRect(hdc, rc.left, rc.top, rc.right, rc.bottom);
     int seen = -1;
     int cur = -g_barScrollOffset;
+    // MDN: §10 full — vector icon cell: 16px design square, centered in
+    // the 26px strip (2px side margins at 96 DPI, scaled).
+    const int iconSize = utils::scaleForDpi(16, g_bar);
     for (const auto& spec : kButtons) {
         const bool sep = spec.command == nullptr;
         if (sep) {
@@ -369,28 +389,40 @@ void paintBar(HDC hdc, const RECT& rc) {
         ++seen;
         const int btnH = scaledButtonHeight();
         RECT b{rc.left, cur, rc.right, cur + btnH};
-        // Hover highlight.
-        if (g_hover == seen) {
+        const bool active = spec.active != nullptr && spec.active();
+        const bool hover = g_hover == seen;
+        // MDN: §10 full — StackEdit button states:
+        //   toggled: accent-tinted background (stronger on hover);
+        //   idle: no fill; hover: neutral fill; pressed: darker fill.
+        if (active) {
+            FillRect(hdc, &b, hover ? s_gdi.accentSoft2Brush
+                                    : s_gdi.accentSoftBrush);
+        }
+        if (!active && hover) {
             FillRect(hdc, &b, s_gdi.hoverBrush);
         }
-        // MDN: review2-flash P1 — pressed state (see g_pressed): a slightly
-        // stronger fill than hover so a held click is visible.
         if (g_pressed == seen) {
+            // Pressed layer wins over both (held click must be visible).
             FillRect(hdc, &b, s_gdi.pressedBrush);
         }
-        // Active toggle: underline bar at the bottom of the cell.
-        if (spec.active != nullptr && spec.active()) {
-            const int inset =
-                utils::scaleForDpi(kActiveUnderlineInsetPx, g_bar);
-            const int lineH = utils::scaleForDpi(2, g_bar);
-            const int gap = utils::scaleForDpi(1, g_bar);
-            const RECT on{b.left + inset, b.bottom - lineH - gap,
-                          b.right - inset, b.bottom - gap};
-            FillRect(hdc, &on, s_gdi.onBrush);
+        const int iconX = b.left + ((b.right - b.left) - iconSize) / 2;
+        const int iconY = b.top + (btnH - iconSize) / 2;
+        if (vectorIcons) {
+            drawIcon(hdc, spec.icon, iconX, iconY, iconSize,
+                     active ? accent : iconIdle);
+        } else {
+            // Glyph fallback (GDI+ unavailable): old symbol codepoints.
+            static const wchar_t kGlyphs[] = {
+                L'\x25A4', L'\x2637', L'\x2316', L'\x21C5',
+                L'\x2261', L'\x2630', L'\x25A4', L'\x2B73', L'\x2399',
+            };
+            static_assert(std::size(kGlyphs) == std::size(kButtons));
+            const int tableIndex = buttonTableIndex(seen);
+            SetTextColor(hdc, active ? accent : fg);
+            wchar_t text[2] = {kGlyphs[tableIndex], 0};
+            DrawTextW(hdc, text, -1, &b,
+                      DT_CENTER | DT_VCENTER | DT_SINGLELINE);
         }
-        SetTextColor(hdc, fg);
-        wchar_t text[2] = {spec.glyph, 0};
-        DrawTextW(hdc, text, -1, &b, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
         // MDN: review2-flash P1 — keyboard focus rect (g_focusIndex).
         if (g_focusIndex == seen) {
             drawFocusRect(hdc, b);
@@ -398,7 +430,9 @@ void paintBar(HDC hdc, const RECT& rc) {
         cur += btnH;
     }
     RestoreDC(hdc, -1);
-    SelectObject(hdc, oldFont);
+    if (oldFont != nullptr) {
+        SelectObject(hdc, oldFont);
+    }
 }
 
 LRESULT CALLBACK buttonBarWndProc(HWND hwnd, UINT msg, WPARAM wParam,

@@ -26,7 +26,7 @@
   html, body { margin: 0; padding: 0; background: var(--bg); color: var(--fg); }
   body {
     font-family: "Segoe UI", system-ui, sans-serif;
-    font-size: 17px;
+    font-size: 18px;
     line-height: 1.6;
   }
   #mdn-preview-content {
@@ -34,8 +34,24 @@
     margin: 0 auto;
     padding: 24px 32px 96px;
   }
-  @media (max-width: 1100px) { #mdn-preview-content { max-width: 910px; } }
-  @media (max-width: 950px)  { #mdn-preview-content { max-width: 830px; } }
+  /* MDN: §10 full — adaptive base font: the StackEdit breakpoints that
+     match the width steps (990/910/830). Narrow panels step the base size
+     down with the column width; wide keeps the full 18px. */
+  @media (max-width: 1100px) {
+    #mdn-preview-content { max-width: 910px; }
+    body { font-size: 17px; }
+  }
+  @media (max-width: 950px)  {
+    #mdn-preview-content { max-width: 830px; }
+    body { font-size: 16px; }
+  }
+  /* MDN: §10 full — StackEdit heading scale (h1..h4 from
+     preview.scss: 2em/1.5em/1.17em/1em, bold 600, tight margins). */
+  .mdn-section h1 { font-size: 2em;    font-weight: 600; margin: .6em 0 .35em; }
+  .mdn-section h2 { font-size: 1.5em;  font-weight: 600; margin: 1.1em 0 .3em; }
+  .mdn-section h3 { font-size: 1.17em; font-weight: 600; margin: 1em 0 .25em; }
+  .mdn-section h4, .mdn-section h5, .mdn-section h6 { font-weight: 600; margin: 1em 0 .2em; }
+  .mdn-section p  { margin: .55em 0; }
   .mdn-section { margin: 0; }
   .mdn-section img { max-width: 100%; }
   .mdn-section table { border-collapse: collapse; }

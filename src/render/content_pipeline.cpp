@@ -40,6 +40,12 @@ HWND g_timerWindow = nullptr; // window the debounce/scroll timer is attached to
 // JS 25 ms debounce).
 UINT_PTR g_lastPushedBufferId = 0;
 bool g_largeNoticeSent = false; // one "paused" notice per large document
+// MDN: §10 full — last observed selection/caret (the 16 ms pump compares
+// against these to re-render the status bar's [selection] stats without a
+// text edit; SCI_GETSELECTION* has no change notification for plugins).
+LRESULT g_lastSelStart = -1;
+LRESULT g_lastSelEnd = -1;
+LRESULT g_lastCaretPos = -1;
 // MDN: audit fix (review-flash-2, item 4) — a webview death (or init failure)
 // drops g_pageReady, and g_pendingJson is empty after the first boot; the
 // retried page must be re-seeded with the CURRENT document on its own boot,
@@ -280,6 +286,24 @@ void CALLBACK timerProc(HWND, UINT, UINT_PTR id, DWORD) {
     // MDN: review2-flash P1 — keep the status bar's Markdown half live on
     // the same pump (see g_statusDebounce above).
     g_statusDebounce.tick();
+    // MDN: §10 full — caret/selection moves do not fire SCN_MODIFIED and
+    // N++ does not forward SCN_UPDATEUI to plugins (verified live: external
+    // SCI_SETFIRSTVISIBLELINE produced no beNotified call). Poll the stats
+    // when the selection or caret moves so the [selection] variants appear
+    // without a text edit (updateMarkdownStats reads SCI_GETSELECTION*; it
+    // early-outs into the same rendered string when nothing changed).
+    {
+        const LRESULT selStart = npp::sciSend(SCI_GETSELECTIONSTART);
+        const LRESULT selEnd = npp::sciSend(SCI_GETSELECTIONEND);
+        const LRESULT pos = npp::sciSend(SCI_GETCURRENTPOS);
+        if (selStart != g_lastSelStart || selEnd != g_lastSelEnd ||
+            pos != g_lastCaretPos) {
+            g_lastSelStart = selStart;
+            g_lastSelEnd = selEnd;
+            g_lastCaretPos = pos;
+            updateMarkdownStats();
+        }
+    }
     // MDN: N++ does not forward SCN_UPDATEUI to plugins (verified live:
     // external SCI_SETFIRSTVISIBLELINE produced no beNotified call). Poll
     // the editor scroll position on the same 16 ms pump — scrollSync has

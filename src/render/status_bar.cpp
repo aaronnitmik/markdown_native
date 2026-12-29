@@ -38,9 +38,8 @@ struct HtmlStats {
     long paragraphs = 0;
     bool selection = false;
 };
-HtmlStats g_htmlStats; // MDN: review2-flash P2 — DEAD: written only, never
-                      // read (the paint path uses its own locals); keep the
-                      // struct, drop the global once a reader appears.
+HtmlStats g_htmlStats; // MDN: review2-flash P2 — kept for future readers
+                       // (the paint path renders g_rightText directly).
 
 // MDN: the right side keeps its last HTML stats across webview restarts —
 // the JS core re-pushes them with the first sectionsChanged after boot.
@@ -81,8 +80,19 @@ LRESULT CALLBACK statusWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam
             // enough (utils::str would pull a dependency for nothing here).
             SetBkMode(hdc, TRANSPARENT);
             SetTextColor(hdc, dark ? RGB(0xC8, 0xC8, 0xC8) : RGB(0x44, 0x44, 0x44));
-            const HFONT font = static_cast<HFONT>(
-                GetStockObject(DEFAULT_GUI_FONT));
+            // MDN: §10 full — tabular numerals: Segoe UI's tnum feature
+            // keeps digits equal-width so the counters do not jitter while
+            // typing (StackEdit status bars use monospaced stats too).
+            const HFONT font = [] {
+                const UINT dpi = utils::windowDpi(g_statusWindow);
+                const int height = -MulDiv(12, static_cast<int>(dpi),
+                                           USER_DEFAULT_SCREEN_DPI);
+                return CreateFontW(height, 0, 0, 0, FW_NORMAL, FALSE, FALSE,
+                                   FALSE, DEFAULT_CHARSET,
+                                   OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS,
+                                   CLEARTYPE_QUALITY, DEFAULT_PITCH | FF_DONTCARE,
+                                   L"Segoe UI");
+            }();
             const HGDIOBJ oldFont = SelectObject(hdc, font);
             std::wstring left(g_leftText.begin(), g_leftText.end());
             std::wstring right(g_rightText.begin(), g_rightText.end());
@@ -100,6 +110,7 @@ LRESULT CALLBACK statusWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam
                       DT_RIGHT | DT_VCENTER | DT_SINGLELINE |
                           DT_END_ELLIPSIS);
             SelectObject(hdc, oldFont);
+            DeleteObject(font);
             EndPaint(hwnd, &ps);
             return 0;
         }

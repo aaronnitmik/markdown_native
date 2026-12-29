@@ -17,11 +17,13 @@
 #include "render/button_bar.h"
 #include "render/content_pipeline.h"
 #include "render/export_html.h"
+#include "render/icons.h"
 #include "render/preview_panel.h"
 #include "render/reader_window.h"
 #include "render/status_bar.h"
 #include "render/toc_panel.h"
 #include "settings/settings_store.h"
+#include "utils/dpi.h"
 #include "utils/log.h"
 #include "utils/str.h"
 
@@ -743,6 +745,49 @@ extern "C" __declspec(dllexport) void beNotified(SCNotification* notify) {
                 mn::npp::nppSend(NPPM_ISDARKMODEENABLED, 0, 0));
             mn::render::applyDarkMode(dark == TRUE);
             mn::highlight::refreshPalette();
+            break;
+        }
+        case NPPN_TBMODIFICATION: {
+            // MDN: §10 full — the plugin's icon on the N++ main toolbar:
+            // the return path for a preview panel closed together with its
+            // ButtonBar (the bar lives INSIDE the panel, so its own toggle
+            // button disappears with it). The icon runs funcItems[0]
+            // (Show Preview Panel). toolbarIconsWithDarkMode carries all
+            // three handles so N++ can re-render on toolbar theme changes.
+            try {
+                const int iconSize = mn::utils::scaleForDpi(
+                    16, mn::npp::g_nppData._nppHandle);
+                toolbarIconsWithDarkMode icons{};
+                icons.hToolbarIcon = mn::render::createToolbarIcon(
+                    mn::render::IconId::PanelToggle, iconSize,
+                    RGB(0x33, 0x33, 0x33), RGB(0xF3, 0xF3, 0xF3));
+                icons.hToolbarIconDarkMode = mn::render::createToolbarIcon(
+                    mn::render::IconId::PanelToggle, iconSize,
+                    RGB(0xDD, 0xDD, 0xDD), RGB(0x25, 0x25, 0x25));
+                if (icons.hToolbarIcon != nullptr &&
+                    icons.hToolbarIconDarkMode != nullptr) {
+                    mn::npp::nppSend(
+                        NPPM_ADDTOOLBARICON_FORDARKMODE,
+                        mn::main::funcItems()
+                            [mn::main::togglePreviewFuncIndex()]._cmdID,
+                        reinterpret_cast<LPARAM>(&icons));
+                    // N++ copies the icon data; release our handles.
+                    DestroyIcon(icons.hToolbarIcon);
+                    DestroyIcon(icons.hToolbarIconDarkMode);
+                } else {
+                    if (icons.hToolbarIcon != nullptr) {
+                        DestroyIcon(icons.hToolbarIcon);
+                    }
+                    if (icons.hToolbarIconDarkMode != nullptr) {
+                        DestroyIcon(icons.hToolbarIconDarkMode);
+                    }
+                    mn::utils::Log::warn(
+                        "toolbar icon creation failed (non-fatal)");
+                }
+            } catch (...) {
+                mn::utils::Log::error(
+                    "NPPN_TBMODIFICATION: exception swallowed");
+            }
             break;
         }
         case NPPN_BUFFERACTIVATED:

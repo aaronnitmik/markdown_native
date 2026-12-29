@@ -41,6 +41,11 @@ void refreshTocPanel();
 // preview_panel). Empty list clears the panel ("No headings" placeholder).
 void setTocEntries(const std::vector<TocEntry>& entries);
 
+// MDN: §10 full — scroll-spy: mark the row of the heading the preview
+// viewport is currently over (active highlight). `slug` matches a TocEntry
+// slug; an empty/unknown slug clears the highlight.
+void setTocActiveSlug(const std::string& slug);
+
 // True when the panel is currently shown.
 bool tocPanelVisible();
 

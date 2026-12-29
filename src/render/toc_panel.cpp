@@ -33,6 +33,10 @@ constexpr wchar_t kTocClassName[] = L"MarkdownNativeTocPanel";
 constexpr int kTocWidth = 220;
 constexpr int kTocRowHeight = 22;
 constexpr int kTocIndentPx = 14;
+// MDN: §10 full — header strip over the row list ("Table of Contents",
+// muted small caps like StackEdit's Toc.vue header) and the active-row
+// scroll-spy highlight (accent bar + tinted row).
+constexpr int kTocHeaderHeight = 26;
 HWND g_tocWindow = nullptr; // declared early: the DPI helpers below take it
 
 // MDN: review2-flash P1 — DPI-scaled metrics (see utils/dpi.h): fixed px
@@ -46,10 +50,18 @@ int scaledRowHeight() {
 int scaledIndent() {
     return utils::scaleForDpi(kTocIndentPx, g_tocWindow);
 }
+int scaledHeaderHeight() {
+    return utils::scaleForDpi(kTocHeaderHeight, g_tocWindow);
+}
 
 bool g_tocClassRegistered = false;
 std::vector<TocEntry> g_entries;
 int g_hoverRow = -1;
+// MDN: §10 full — scroll-spy: the row of the heading the PREVIEW viewport
+// is currently over (set from the JS side via setTocActiveSlug; -1 = none).
+// The row list starts below the header, so the painter adds the header
+// height to every row's y.
+int g_activeRow = -1;
 
 // MDN: review2-flash P1 — vertical scroll offset of the row list. The
 // scrollbar was configured but nothing ever scrolled it (no WM_VSCROLL,
@@ -79,9 +91,10 @@ bool clampScrollOffset() {
 }
 
 int rowFromY(int y) {
-    if (y < 0) return -1;
-    const int row = (y + g_scrollOffset) / scaledRowHeight();
-    return row < static_cast<int>(g_entries.size()) ? row : -1;
+    if (y < scaledHeaderHeight()) return -1; // header strip is inert
+    const int row = (y - scaledHeaderHeight() + g_scrollOffset) /
+                    scaledRowHeight();
+    return row >= 0 && row < static_cast<int>(g_entries.size()) ? row : -1;
 }
 
 void requestScrollToEntry(const TocEntry& entry) {
@@ -128,47 +141,113 @@ LRESULT CALLBACK tocWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
             SelectObject(hdc, oldPen);
             DeleteObject(pen);
             SetBkMode(hdc, TRANSPARENT);
-            SelectObject(hdc, GetStockObject(DEFAULT_GUI_FONT));
+            // MDN: §10 full — panel font: Segoe UI 12px (matches the status
+            // bar and the StackEdit TOC scale).
+            const HFONT baseFont = [] {
+                const UINT dpi = utils::windowDpi(g_tocWindow);
+                const int height = -MulDiv(12, static_cast<int>(dpi),
+                                          USER_DEFAULT_SCREEN_DPI);
+                return CreateFontW(height, 0, 0, 0, FW_NORMAL, FALSE, FALSE,
+                                  FALSE, DEFAULT_CHARSET, OUT_DEFAULT_PRECIS,
+                                  CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY,
+                                  DEFAULT_PITCH | FF_DONTCARE, L"Segoe UI");
+            }();
+            const HFONT boldFont = [] {
+                const UINT dpi = utils::windowDpi(g_tocWindow);
+                const int height = -MulDiv(12, static_cast<int>(dpi),
+                                          USER_DEFAULT_SCREEN_DPI);
+                return CreateFontW(height, 0, 0, 0, FW_SEMIBOLD, FALSE, FALSE,
+                                  FALSE, DEFAULT_CHARSET, OUT_DEFAULT_PRECIS,
+                                  CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY,
+                                  DEFAULT_PITCH | FF_DONTCARE, L"Segoe UI");
+            }();
+            const HGDIOBJ oldFont = SelectObject(hdc, baseFont);
+            // MDN: §10 full — header strip ("Table of Contents", muted).
+            {
+                const int headerH = scaledHeaderHeight();
+                const HPEN hairline = CreatePen(
+                    PS_SOLID, 1,
+                    dark ? RGB(0x3A, 0x3A, 0x3A) : RGB(0xD8, 0xD8, 0xD8));
+                const HPEN oldHair = static_cast<HPEN>(SelectObject(hdc, hairline));
+                MoveToEx(hdc, rc.left, rc.top + headerH - 1, nullptr);
+                LineTo(hdc, rc.right, rc.top + headerH - 1);
+                SelectObject(hdc, oldHair);
+                DeleteObject(hairline);
+                SetTextColor(hdc, dark ? RGB(0x9A, 0x9A, 0x9A)
+                                       : RGB(0x8A, 0x8A, 0x8A));
+                RECT headerRc{rc.left + utils::scaleForDpi(10, g_tocWindow),
+                              rc.top, rc.right, rc.top + headerH};
+                DrawTextW(hdc, L"Table of Contents", -1, &headerRc,
+                          DT_LEFT | DT_VCENTER | DT_SINGLELINE |
+                              DT_END_ELLIPSIS);
+            }
             if (g_entries.empty()) {
                 const wchar_t* empty = L"(no headings)";
                 SetTextColor(hdc, dark ? RGB(0x88, 0x88, 0x88) : RGB(0x99, 0x99, 0x99));
-                TextOutW(hdc, 8, 6, empty, 13);
+                TextOutW(hdc, utils::scaleForDpi(8, g_tocWindow),
+                         scaledHeaderHeight() +
+                             utils::scaleForDpi(6, g_tocWindow),
+                         empty, 13);
             } else {
                 const int rowH = scaledRowHeight();
+                const int accent = dark ? RGB(0x6C, 0xA0, 0xE8)
+                                        : RGB(0x3A, 0x6E, 0xA5);
                 for (size_t i = 0; i < g_entries.size(); ++i) {
-                    const int y = static_cast<int>(i) * rowH - g_scrollOffset;
-                    if (y + rowH < ps.rcPaint.top || y > ps.rcPaint.bottom) {
+                    const int y = scaledHeaderHeight() +
+                                 static_cast<int>(i) * rowH - g_scrollOffset;
+                    if (y + rowH < ps.rcPaint.top ||
+                        y > ps.rcPaint.bottom + scaledHeaderHeight()) {
                         continue; // clipped row
                     }
-                    if (static_cast<int>(i) == g_hoverRow) {
+                    RECT row{rc.left, y, rc.right, y + rowH};
+                    // MDN: §10 full — active row (scroll-spy): accent-tinted
+                    // fill + accent text; hover keeps its neutral fill.
+                    const bool activeRow =
+                        static_cast<int>(i) == g_activeRow;
+                    if (activeRow) {
+                        const HBRUSH activeBrush = CreateSolidBrush(
+                            dark ? RGB(0x2E, 0x3F, 0x59)
+                                 : RGB(0xE1, 0xEA, 0xF4));
+                        FillRect(hdc, &row, activeBrush);
+                        DeleteObject(activeBrush);
+                    } else if (static_cast<int>(i) == g_hoverRow) {
                         const HBRUSH hover = CreateSolidBrush(dark
                             ? RGB(0x33, 0x33, 0x33) : RGB(0xE8, 0xE8, 0xE8));
-                        RECT row{rc.left, y, rc.right, y + rowH};
                         FillRect(hdc, &row, hover);
                         DeleteObject(hover);
+                    }
+                    if (activeRow) {
+                        // Accent bar on the left edge of the active row.
+                        const HBRUSH accentBrush =
+                            CreateSolidBrush(accent);
+                        const RECT bar{rc.left, y, rc.left + 3, y + rowH};
+                        FillRect(hdc, &bar, accentBrush);
+                        DeleteObject(accentBrush);
                     }
                     const TocEntry& e = g_entries[i];
                     const int x = utils::scaleForDpi(6, g_tocWindow) +
                                   (e.level - 1) * scaledIndent();
-                    SetTextColor(hdc, dark ? RGB(0xC8, 0xC8, 0xC8) : RGB(0x33, 0x33, 0x33));
-                    // Level-1 rows render bold (stock font swap).
-                    HGDIOBJ oldFont = nullptr;
+                    SetTextColor(hdc, activeRow
+                                     ? accent
+                                     : (dark ? RGB(0xC8, 0xC8, 0xC8)
+                                             : RGB(0x33, 0x33, 0x33)));
+                    // Level-1 rows render semibold.
                     if (e.level == 1) {
-                        LOGFONTW lf{};
-                        if (GetObjectW(GetStockObject(DEFAULT_GUI_FONT), sizeof(lf), &lf)) {
-                            lf.lfWeight = FW_BOLD;
-                            if (HFONT custom = CreateFontIndirectW(&lf)) {
-                                oldFont = SelectObject(hdc, custom);
-                            }
-                        }
+                        SelectObject(hdc, boldFont);
                     }
-                    TextOutW(hdc, x, y + 3, e.title.c_str(),
-                             static_cast<int>(e.title.size()));
-                    if (oldFont != nullptr) {
-                        DeleteObject(SelectObject(hdc, oldFont));
+                    RECT textRc{x, y, rc.right - utils::scaleForDpi(4, g_tocWindow),
+                                y + rowH};
+                    DrawTextW(hdc, e.title.c_str(), -1, &textRc,
+                              DT_LEFT | DT_VCENTER | DT_SINGLELINE |
+                                  DT_END_ELLIPSIS);
+                    if (e.level == 1) {
+                        SelectObject(hdc, baseFont);
                     }
                 }
             }
+            SelectObject(hdc, oldFont);
+            DeleteObject(baseFont);
+            DeleteObject(boldFont);
             EndPaint(hwnd, &ps);
             return 0;
         }
@@ -396,6 +475,30 @@ void setTocEntries(const std::vector<TocEntry>& entries) {
 
 bool tocPanelVisible() {
     return g_tocWindow != nullptr && settings::current().tocEnabled;
+}
+
+// MDN: §10 full — scroll-spy entry point: called by preview_panel when the
+// JS core reports the active heading (sectionsChanged / previewScrolled
+// carry it). Matches the slug against the current rows; the repaint is
+// cheap (two rows at most change).
+void setTocActiveSlug(const std::string& slug) {
+    if (g_tocWindow == nullptr) {
+        return;
+    }
+    int row = -1;
+    if (!slug.empty()) {
+        for (size_t i = 0; i < g_entries.size(); ++i) {
+            if (g_entries[i].slug == slug) {
+                row = static_cast<int>(i);
+                break;
+            }
+        }
+    }
+    if (row == g_activeRow) {
+        return;
+    }
+    g_activeRow = row;
+    InvalidateRect(g_tocWindow, nullptr, FALSE);
 }
 
 // MDN: review2-flash P2 — see header (dark-mode switch repaint).

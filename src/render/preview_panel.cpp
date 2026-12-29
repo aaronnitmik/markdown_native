@@ -496,6 +496,19 @@ void onPreviewMessage(const std::string& json) {
             scrollSyncOnPreviewScrolled(atoi(json.c_str() + idxPos + 13),
                                         atof(json.c_str() + posPos + 15));
         }
+        // MDN: §10 full — scroll-spy: the active heading id rides the same
+        // message; forward to the TOC for the active-row highlight.
+        const size_t activePos = json.find("\"activeHeading\":\"", from);
+        if (activePos != std::string::npos) {
+            const size_t valueStart = activePos + 19; // len(\"activeHeading\":\")
+            const size_t valueEnd = json.find('"', valueStart);
+            if (valueEnd != std::string::npos) {
+                setTocActiveSlug(json.substr(valueStart,
+                                             valueEnd - valueStart));
+            }
+        } else {
+            setTocActiveSlug("");
+        }
     }
 }
 

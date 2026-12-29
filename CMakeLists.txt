@@ -84,6 +84,7 @@ add_library(MarkdownNative SHARED
     src/render/task_toggle_command.cpp
     src/render/webview2_controller.cpp
     src/render/webview2_loader.cpp
+    src/render/icons.cpp
     src/settings/settings_store.cpp
     src/highlight/editor_highlight.cpp
     src/highlight/fold_controller.cpp
@@ -119,7 +120,9 @@ target_include_directories(MarkdownNative PRIVATE
 # MDN: backlog P1.10 — ShellExecuteW for http/https link clicks and blocked
 # external navigations lives in shell32 (CMake links it by default on Windows;
 # spelled out explicitly because the security gate depends on it).
-target_link_libraries(MarkdownNative PRIVATE shell32)
+# MDN: §10 full — GDI+ (GraphicsPath icons for the ButtonBar and the N++
+# toolbar button). Inbox on Win10/11, no new third-party dependency.
+target_link_libraries(MarkdownNative PRIVATE shell32 gdiplus)
 
 if(MDN_WEBVIEW2_INCLUDE_DIR)
     target_include_directories(MarkdownNative PRIVATE ${MDN_WEBVIEW2_INCLUDE_DIR})
