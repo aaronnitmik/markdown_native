@@ -127,9 +127,10 @@ UINT codePageFromCharset(std::string_view charset) {
 }
 
 // Validates that a UTF-8 payload has no invalid byte sequences.
+// MDN: moved to utils::isValidUtf8 (shared with the content pipeline);
+// this local wrapper keeps the old call sites.
 bool isValidUtf8(std::string_view bytes) {
-    return MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, bytes.data(),
-                               static_cast<int>(bytes.size()), nullptr, 0) > 0;
+    return utils::isValidUtf8(bytes);
 }
 
 // Converts bytes in `codePage` to UTF-8. Returns false on conversion failure.

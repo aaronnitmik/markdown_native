@@ -147,7 +147,9 @@ bool isInternalPreviewResource(std::string_view uri, std::string_view previewDir
     while (pos <= rest.size()) {
         const size_t slash = rest.find('/', pos);
         const std::string_view segment =
-            rest.substr(pos, slash == std::string_view::npos ? std::string_view::npos : slash - pos);
+            rest.substr(pos, slash == std::string_view::npos
+                                 ? std::string_view::npos
+                                 : slash - pos);
         if (segment.empty() || segment == "." || segment == "..") {
             return false;
         }

@@ -139,7 +139,8 @@ std::vector<Heading> findHeadings(std::string_view text) {
 
         if (isAtxHeading(line.text)) {
             int level = 0;
-            while (level < static_cast<int>(line.text.size()) && line.text[static_cast<size_t>(level)] == '#') {
+            while (level < static_cast<int>(line.text.size()) &&
+                   line.text[static_cast<size_t>(level)] == '#') {
                 ++level;
             }
             headings.push_back({line.number, level, line.offset});
@@ -149,7 +150,9 @@ std::vector<Heading> findHeadings(std::string_view text) {
 
         // Setext heading: '='/'-' underline following a non-blank paragraph line.
         // The heading starts on the PREVIOUS line.
-        if (prevNonBlank && (isSetextUnderline(line.text, '=') || isSetextUnderline(line.text, '-'))) {
+        if (prevNonBlank &&
+            (isSetextUnderline(line.text, '=') ||
+             isSetextUnderline(line.text, '-'))) {
             const int level = isSetextUnderline(line.text, '=') ? 1 : 2;
             headings.push_back({prevNumber, level, prevOffset});
             prevNonBlank = false;

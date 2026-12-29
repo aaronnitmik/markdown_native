@@ -14,6 +14,13 @@ std::wstring utf8ToWide(std::string_view utf8);
 // UTF-16 -> UTF-8.
 std::string wideToUtf8(std::wstring_view wide);
 
+// True when `utf8` contains no invalid UTF-8 byte sequences (strict
+// MB_ERR_INVALID_CHARS). Empty input is valid. The preview pipeline gates
+// every document on this before rendering: a lenient conversion would turn
+// each invalid byte into U+FFFD (3 UTF-8 bytes), desyncing every protocol
+// offset (taskToggle edits the wrong marker, section bounds shift).
+bool isValidUtf8(std::string_view utf8);
+
 // Converts bytes in `codePage` (a Win32 code page identifier, e.g. 1251 or
 // CP_ACP) to UTF-8 through UTF-16. Empty input yields an empty string and
 // returns true. CP_UTF8 (65001) is an UNCHECKED pass-through: the bytes are

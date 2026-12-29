@@ -791,7 +791,9 @@ std::string renderPre(const std::string& md) {
     while (true) {
         const size_t nl = text.find('\n', pos);
         const std::string_view line =
-            std::string_view(text).substr(pos, nl == std::string::npos ? std::string::npos : nl - pos);
+            std::string_view(text)
+                .substr(pos, nl == std::string::npos ? std::string::npos
+                                                     : nl - pos);
         if (!first) {
             out += '\n';
         }
@@ -815,7 +817,9 @@ std::string prefixQuote(const std::string& md) {
     while (true) {
         const size_t nl = md.find('\n', pos);
         const std::string_view line =
-            std::string_view(md).substr(pos, nl == std::string::npos ? std::string::npos : nl - pos);
+            std::string_view(md)
+                .substr(pos, nl == std::string::npos ? std::string::npos
+                                                     : nl - pos);
         if (!first) {
             out += '\n';
         }

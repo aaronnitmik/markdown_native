@@ -24,6 +24,20 @@ TEST(Str, InvalidUtf8FallsBackLenient) {
     EXPECT_FALSE(wide.empty()); // replacement chars, not a crash
 }
 
+TEST(Str, IsValidUtf8Gate) {
+    // MDN: Fix 5 (review-flash-6 blocker) — the preview pipeline gates on
+    // strict validity: invalid bytes in a UTF-8-codepage buffer must be
+    // refused (U+FFFD replacement drifts every protocol offset).
+    EXPECT_TRUE(isValidUtf8(""));
+    EXPECT_TRUE(isValidUtf8("plain ascii"));
+    EXPECT_TRUE(isValidUtf8("\xD0\x9F\xD1\x80\xD0\xB8\xD0\xB2\xD0\xB5\xD1\x82"));
+    EXPECT_TRUE(isValidUtf8("# H\n\n- [ ] [ ] x\n"));
+    EXPECT_FALSE(isValidUtf8(std::string_view("\xFF", 1)));
+    EXPECT_FALSE(isValidUtf8("# H\n\n\xFF\xFF\n- [ ] [ ] x\n")); // review probe
+    EXPECT_FALSE(isValidUtf8(std::string("abc") + '\xC3')); // truncated seq
+    EXPECT_FALSE(isValidUtf8(std::string_view("\xE0\x80\x80", 3))); // overlong
+}
+
 TEST(Str, EndsWithAsciiCaseInsensitive) {
     EXPECT_TRUE(endsWithAscii("readme.MD", ".md"));
     EXPECT_TRUE(endsWithAscii("notes.markdown", ".Markdown"));

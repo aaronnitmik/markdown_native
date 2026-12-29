@@ -277,7 +277,9 @@ int utf8Width(std::string_view text) {
             // Reject overlong encodings, UTF-16 surrogates and out-of-range
             // code points — each such byte counts as one code point below.
             if ((length == 2 && codePoint < 0x80u) ||
-                (length == 3 && (codePoint < 0x800u || (codePoint >= 0xD800u && codePoint <= 0xDFFFu))) ||
+                (length == 3 &&
+                 (codePoint < 0x800u ||
+                  (codePoint >= 0xD800u && codePoint <= 0xDFFFu))) ||
                 (length == 4 && (codePoint < 0x10000u || codePoint > 0x10FFFFu))) {
                 valid = false;
             }
@@ -590,7 +592,8 @@ std::size_t mapLineOffset(std::string_view rawLine, std::size_t localOffset,
 
 } // namespace
 
-std::optional<TableFormatEdit> formatTableAtCursor(std::string_view text, std::size_t cursorOffset) {
+std::optional<TableFormatEdit> formatTableAtCursor(std::string_view text,
+                                                    std::size_t cursorOffset) {
     const std::optional<TableBlock> block = findTableBlockAtCursor(text, cursorOffset);
     if (!block) {
         return std::nullopt;
@@ -656,7 +659,8 @@ std::optional<TableFormatEdit> formatTableAtCursor(std::string_view text, std::s
     const std::size_t localOffset =
         cursorOffset >= rawLines[rowIndex].start ? cursorOffset - rawLines[rowIndex].start : 0;
     const std::size_t mappedLocal =
-        mapLineOffset(rawLines[rowIndex].text, std::min(localOffset, rawLines[rowIndex].text.size()),
+        mapLineOffset(rawLines[rowIndex].text,
+                      std::min(localOffset, rawLines[rowIndex].text.size()),
                       formatted[rowIndex]);
 
     TableFormatEdit edit;

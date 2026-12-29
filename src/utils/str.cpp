@@ -57,6 +57,16 @@ bool codePageToUtf8(std::string_view bytes, unsigned int codePage, std::string& 
     return true;
 }
 
+bool isValidUtf8(std::string_view utf8) {
+    if (utf8.empty()) {
+        return true;
+    }
+    const auto* src = reinterpret_cast<const char*>(utf8.data());
+    const int srcLen = static_cast<int>(utf8.size());
+    return MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, src, srcLen,
+                               nullptr, 0) > 0;
+}
+
 std::string wideToUtf8(std::wstring_view wide) {
     if (wide.empty()) {
         return {};
@@ -64,7 +74,8 @@ std::string wideToUtf8(std::wstring_view wide) {
     const auto* src = reinterpret_cast<const wchar_t*>(wide.data());
     const int srcLen = static_cast<int>(wide.size());
 
-    int len = WideCharToMultiByte(CP_UTF8, WC_ERR_INVALID_CHARS, src, srcLen, nullptr, 0, nullptr, nullptr);
+    int len = WideCharToMultiByte(CP_UTF8, WC_ERR_INVALID_CHARS, src, srcLen,
+                                  nullptr, 0, nullptr, nullptr);
     DWORD flags = WC_ERR_INVALID_CHARS;
     if (len <= 0) {
         flags = 0;
