@@ -1,8 +1,45 @@
 # Handoff: MarkdownNative 0.7.0 (audit fixes in progress)
 
-Дата последнего обновления: 2026-12-29 11:56 (Europe/Moscow).
+Дата последнего обновления: 2026-12-29 13:23 (Europe/Moscow).
 Этот файл — краткая точка восстановления состояния для продолжения работы
 после потери контекста. Читай его вместе с AGENTS.md до начала действий.
+
+## §10 полный layout панели (2026-12-29, НЕЗАКОММИЧЕНО)
+
+Реализован полный §10 «как StackEdit» (утверждено владельцем). Изменённые
+файлы: НОВЫЕ `src/render/icons.{h,cpp}` (GDI+ векторные иконки 8 шт,
+24×24 design-grid, stroke 1.8, `createToolbarIcon` — HICON через
+CreateDIBSection+CreateIconIndirect для тулбара N++), `src/render/button_bar.cpp`
+(ButtonSpec теперь несёт IconId; paint: hairline #d8d8d8/#3a3a3a, accent
+#3a6ea5/#6ca0e8, accentSoft #e1eaf4/#2e3f59, accentSoft2 hover-on-active,
+pressed поверх; векторные иконки с fallback на глифы при недоступном GDI+),
+`preview/src/ui/index.html` (база 18px + адаптив 17/16 на 1100/950px,
+заголовки h1 2em / h2 1.5em / h3 1.17em / h4-6 600, p margin .55em),
+`src/render/status_bar.cpp` (WM_PAINT: CreateFontW Segoe UI 12px DPI-scaled
+вместо stock font), `src/render/content_pipeline.cpp` (поллинг
+SCI_GETSELECTIONSTART/END/CURRENTPOS в 16ms timerProc → updateMarkdownStats
+при изменении — каретка не даёт SCN_MODIFIED), `src/render/toc_panel.cpp`
+(косметика тернарника), `src/main/plugin.cpp` (NPPN_TBMODIFICATION →
+NPPM_ADDTOOLBARICON_FORDARKMODE, light+dark HICON, DestroyIcon после
+nppSend; +include icons.h, utils/dpi.h), `CMakeLists.txt` (+icons.cpp,
++gdiplus link), `docs/CHANGELOG.md` (Unreleased).
+
+Проверки: все 4 пресета BUILD OK без предупреждений; ctest 194/194
+(x64-debug; входил в полный прогон). ВАЖНО: VS-генератор мультиконфиг —
+`cmake --build build/win-x64-release` строит ДЕФОЛТ (Debug); для Release
+нужен `--config Release`. Деплой Program Files выполнен (UAC, хэши
+сверены: A69AF437…B64A14). Живая проверка: геометрия панели по
+EnumChildWindows — ButtonBar 26px слева (3654..3680), WebView 579px,
+TocPanel 220px справа (4259..4479), StatusBar 20px снизу; фон бара #F3F3F3
+(токен), активные ячейки accentSoft #E1EAF4 (PanelToggle/ScrollSync/
+StatusBar/Toc = INI), иконки рисуются (stroke #3586CE у активной).
+Бюджет §2 на документе 100 КБ (765 секций): клавиатурный путь
+renderMs=0 rttMs=27 (≤100 ✓); первичный парс 100КБ = 111ms (instantPreview,
+вне бюджета клавиатуры). TOC 766 заголовков, toc:6 headings на тестовом.
+
+Осталось: (1) коммит; (2) кросс-ревью иконок/цветов (Flash-1017/Ergo
+не запускались в этом проходе); (3) x86 живая проверка; (4) полный ручной
+чек-лист; (5) /analyze.
 
 ## Разбор ревью m14080 «review2-flash» (2026-12-29, НЕЗАКОММИЧЕНО)
 
