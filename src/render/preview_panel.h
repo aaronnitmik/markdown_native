@@ -16,6 +16,14 @@ bool createPanel();
 void showPanel(bool show);
 bool isPanelVisible();
 
+// MDN: smooth scrolling toggle — browser switches are environment-creation
+// options, so applying the new value restarts the preview webview (content
+// pipeline + callbacks are re-registered; the host page reloads and the
+// current document is re-pushed). Returns the effective smooth-scrolling
+// state after the restart (the settings value); the only caller (the toggle
+// command) logs the outcome instead of branching on it.
+bool restartPreviewWebview();
+
 // MDN: true when Notepad++ itself restored the docked panel from its
 // config (PluginDlg isVisible="yes") while our g_visible flag was still
 // false — the flag only tracks our own toggle command (user report: the
@@ -28,6 +36,16 @@ void adoptRestoredPanel();
 
 // Panel window handle (null before createPanel).
 HWND panelHandle();
+
+// MDN: §10 — re-applies the full panel child layout (ButtonBar / webview /
+// status bar / TOC) from the panel's current client rect. Public so the
+// reader window can restore the docked geometry after re-parenting the
+// webview back (it gets no WM_SIZE for that transition).
+void previewPanelRelayout();
+
+// MDN: cached dark-mode flag (set by applyDarkMode) — the ButtonBar painter
+// in this module uses it for its light/dark tokens.
+bool previewDarkMode();
 
 // Called on NPPN_DARKMODECHANGED: repaint the fallback surface.
 void applyDarkMode(bool dark);

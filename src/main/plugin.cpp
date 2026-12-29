@@ -14,9 +14,13 @@
 #include "edit/paste_command.h"
 #include "edit/table_command.h"
 #include "highlight/editor_highlight.h"
+#include "render/button_bar.h"
 #include "render/content_pipeline.h"
 #include "render/export_html.h"
 #include "render/preview_panel.h"
+#include "render/reader_window.h"
+#include "render/status_bar.h"
+#include "render/toc_panel.h"
 #include "settings/settings_store.h"
 #include "utils/log.h"
 #include "utils/str.h"
@@ -24,15 +28,12 @@
 namespace mn::main {
 namespace {
 
-// [0] Toggle Preview (Ctrl+Alt+P), [1] sep, [2] Enable for Current File (Ctrl+Alt+M),
-// [3] Synchronize Scrolling, [4] Paste as Markdown, [5] Auto-show Preview,
-// [6] Format Table, [7] Export HTML..., [8] Print..., [9] Heading Folding,
-// [10] sep, [11] About.
-constexpr int kFuncCount = 12;
-FuncItem g_funcItems[kFuncCount]{};
-ShortcutKey g_togglePreviewShortcut{true, true, false, 'P'}; // Ctrl+Alt+P
-ShortcutKey g_enableShortcut{true, true, false, 'M'};        // Ctrl+Alt+M
-
+// [0] Show Preview Panel (Ctrl+Alt+P), [1] sep, [2] Highlight Markdown in
+// This File (Ctrl+Alt+M), [3] Synchronized Scrolling, [4] Paste HTML as
+// Markdown, [5] Show Preview Automatically, [6] Format Markdown Table,
+// [7] Export as HTML..., [8] Print Rendered Document..., [9] Fold by
+// Headings, [10] Smooth Scrolling in Preview, [11] Reader Mode, [12] Focus
+// Mode, [13] Status Bar, [14] Table of Contents, [15] sep, [16] About.
 constexpr int kTogglePreviewIndex = 0;
 constexpr int kEnableIndex = 2;
 constexpr int kScrollSyncIndex = 3;
@@ -50,6 +51,22 @@ constexpr int kPrintIndex = 8;
 // existing indices 0..8 are not renumbered; the closing separator and About
 // shift by one (kHeadingFoldingIndex + 1 / + 2).
 constexpr int kHeadingFoldingIndex = 9;
+// MDN: smooth preview scrolling toggle (wheel animation via the Chromium
+// --enable-smooth-scrolling browser switch), appended after Heading Folding
+// so the existing indices 0..9 are not renumbered; the closing separator and
+// About shift by one (kSmoothScrollingIndex + 1 / + 2).
+constexpr int kSmoothScrollingIndex = 10;
+// MDN: §10 view-mode switches (Reader / Focus / Status bar / TOC), appended
+// after Smooth Scrolling so the existing indices 0..10 are not renumbered;
+// the closing separator and About shift accordingly.
+constexpr int kReaderModeIndex = 11;
+constexpr int kFocusModeIndex = 12;
+constexpr int kStatusBarIndex = 13;
+constexpr int kTocIndex = 14;
+constexpr int kFuncCount = 17; // [0..14] + sep [15] + About [16]
+FuncItem g_funcItems[kFuncCount]{};
+ShortcutKey g_togglePreviewShortcut{true, true, false, 'P'}; // Ctrl+Alt+P
+ShortcutKey g_enableShortcut{true, true, false, 'M'};        // Ctrl+Alt+M
 
 // MDN: set to true in NPPN_READY. Notepad++ itself calls our toggle command
 // BEFORE NPPN_READY when config.xml has PluginDlg isVisible="yes" (it
@@ -75,6 +92,8 @@ void updateScrollSyncMenuCheck() {
     npp::nppSend(NPPM_SETMENUITEMCHECK,
                  funcItems()[kScrollSyncIndex]._cmdID,
                  settings::current().scrollSyncEnabled ? TRUE : FALSE);
+    // MDN: the ButtonBar's Synchronized Scrolling button shows the state too.
+    render::refreshButtonBar();
 }
 
 void updateAutoShowMenuCheck() {
@@ -87,6 +106,42 @@ void updateHeadingFoldingMenuCheck() {
     npp::nppSend(NPPM_SETMENUITEMCHECK,
                  funcItems()[kHeadingFoldingIndex]._cmdID,
                  settings::current().headingFoldingEnabled ? TRUE : FALSE);
+}
+
+void updateSmoothScrollingMenuCheck() {
+    npp::nppSend(NPPM_SETMENUITEMCHECK,
+                 funcItems()[kSmoothScrollingIndex]._cmdID,
+                 settings::current().smoothScrollingEnabled ? TRUE : FALSE);
+}
+
+void updateReaderModeMenuCheck() {
+    npp::nppSend(NPPM_SETMENUITEMCHECK,
+                 funcItems()[kReaderModeIndex]._cmdID,
+                 settings::current().readerModeEnabled ? TRUE : FALSE);
+    render::refreshButtonBar();
+}
+
+void updateFocusModeMenuCheck() {
+    npp::nppSend(NPPM_SETMENUITEMCHECK,
+                 funcItems()[kFocusModeIndex]._cmdID,
+                 settings::current().focusModeEnabled ? TRUE : FALSE);
+    render::refreshButtonBar();
+}
+
+void updateStatusBarMenuCheck() {
+    npp::nppSend(NPPM_SETMENUITEMCHECK,
+                 funcItems()[kStatusBarIndex]._cmdID,
+                 settings::current().statusBarEnabled ? TRUE : FALSE);
+    render::refreshButtonBar();
+    render::updateStatusBarVisibility();
+}
+
+void updateTocMenuCheck() {
+    npp::nppSend(NPPM_SETMENUITEMCHECK,
+                 funcItems()[kTocIndex]._cmdID,
+                 settings::current().tocEnabled ? TRUE : FALSE);
+    render::refreshButtonBar();
+    render::updateTocVisibility();
 }
 
 // MDN: backlog P1.3 — auto-show preview. Pure policy lives in
@@ -122,6 +177,11 @@ void updateMenuChecksPublic() {
     updateScrollSyncMenuCheck();
     updateAutoShowMenuCheck();
     updateHeadingFoldingMenuCheck();
+    updateSmoothScrollingMenuCheck();
+    updateReaderModeMenuCheck();
+    updateFocusModeMenuCheck();
+    updateStatusBarMenuCheck();
+    updateTocMenuCheck();
 }
 
 bool autoShowPreviewForActiveBufferPublic() {
@@ -135,61 +195,88 @@ void markReady() {
 }
 
 void fillFuncItems() {
-    // [0] Toggle Preview — also the docked panel toggle (dlgID in DockedWidgetData).
+    // [0] Show Preview Panel — also the docked panel toggle (dlgID in
+    // DockedWidgetData). Fixed label + checkmark follows the native N++
+    // "Show <object>" pattern (e.g. Show Symbol Margin): the label never
+    // changes at runtime, the checkmark carries the state.
     // Ctrl+Alt+P default (free in N++ default tables; remappable via native
     // Shortcut Mapper, conflicts resolved by N++ itself).
-    wcscpy_s(g_funcItems[0]._itemName, L"Toggle Preview");
+    wcscpy_s(g_funcItems[0]._itemName, L"Show Preview Panel");
     g_funcItems[0]._pFunc = cmdTogglePreview;
     g_funcItems[0]._pShKey = &g_togglePreviewShortcut;
 
     // [1] separator
     g_funcItems[1]._pFunc = nullptr;
 
-    // [2] Enable for Current File (Ctrl+Alt+M) — per-file force on/off.
-    wcscpy_s(g_funcItems[2]._itemName, L"Enable for Current File");
+    // [2] Highlight Markdown in This File (Ctrl+Alt+M) — per-file override of
+    // the source highlighting (the preview renders every buffer regardless;
+    // this switch is about the editor highlighting only).
+    wcscpy_s(g_funcItems[2]._itemName, L"Highlight Markdown in This File");
     g_funcItems[2]._pFunc = cmdEnableForCurrentFile;
     g_funcItems[2]._pShKey = &g_enableShortcut;
 
-    // [3] Synchronize Scrolling — editor <-> preview scroll sync toggle.
-    wcscpy_s(g_funcItems[3]._itemName, L"Synchronize Scrolling");
+    // [3] Synchronized Scrolling — editor <-> preview scroll sync toggle.
+    wcscpy_s(g_funcItems[3]._itemName, L"Synchronized Scrolling");
     g_funcItems[3]._pFunc = cmdToggleScrollSync;
 
-    // [4] Paste as Markdown — clipboard HTML (CF_HTML) converted to Markdown
+    // [4] Paste HTML as Markdown — clipboard HTML (CF_HTML) converted to Markdown
     // and inserted in place of the selection/caret (backlog P1.9). The native
     // Notepad++ paste is untouched; this is a separate command.
-    wcscpy_s(g_funcItems[kPasteAsMarkdownIndex]._itemName, L"Paste as Markdown");
+    wcscpy_s(g_funcItems[kPasteAsMarkdownIndex]._itemName, L"Paste HTML as Markdown");
     g_funcItems[kPasteAsMarkdownIndex]._pFunc = cmdPasteAsMarkdown;
 
-    // [5] Auto-show Preview — open the panel when a Markdown buffer is
+    // [5] Show Preview Automatically — open the panel when a Markdown buffer is
     // activated (backlog P1.3; persisted in INI, default off).
-    wcscpy_s(g_funcItems[kAutoShowPreviewIndex]._itemName, L"Auto-show Preview");
+    wcscpy_s(g_funcItems[kAutoShowPreviewIndex]._itemName, L"Show Preview Automatically");
     g_funcItems[kAutoShowPreviewIndex]._pFunc = cmdToggleAutoShowPreview;
 
-    // [6] Format Table — reformat the GFM table under the caret/selection start
+    // [6] Format Markdown Table — reformat the GFM table under the caret/selection start
     // (backlog P1.8; no-op outside a table or outside Markdown buffers).
-    wcscpy_s(g_funcItems[kFormatTableIndex]._itemName, L"Format Table");
+    wcscpy_s(g_funcItems[kFormatTableIndex]._itemName, L"Format Markdown Table");
     g_funcItems[kFormatTableIndex]._pFunc = cmdFormatTable;
 
-    // [7] Export HTML... — render the active buffer to a standalone HTML file
+    // [7] Export as HTML... — render the active buffer to a standalone HTML file
     // (backlog P1.4; Works for any buffer, the preview renders everything).
-    wcscpy_s(g_funcItems[kExportHtmlIndex]._itemName, L"Export HTML...");
+    wcscpy_s(g_funcItems[kExportHtmlIndex]._itemName, L"Export as HTML...");
     g_funcItems[kExportHtmlIndex]._pFunc = cmdExportHtml;
 
-    // [8] Print... — system print dialog for the current render (backlog P1.4).
-    wcscpy_s(g_funcItems[kPrintIndex]._itemName, L"Print...");
+    // [8] Print Rendered Document... — system print dialog for the current render (backlog P1.4).
+    wcscpy_s(g_funcItems[kPrintIndex]._itemName, L"Print Rendered Document...");
     g_funcItems[kPrintIndex]._pFunc = cmdPrint;
 
-    // [9] Heading Folding — heading-based code folding toggle (backlog P1.2;
+    // [9] Fold by Headings — heading-based code folding toggle (backlog P1.2;
     // persisted in INI, default on). The checkmark reflects the setting.
-    wcscpy_s(g_funcItems[kHeadingFoldingIndex]._itemName, L"Heading Folding");
+    wcscpy_s(g_funcItems[kHeadingFoldingIndex]._itemName, L"Fold by Headings");
     g_funcItems[kHeadingFoldingIndex]._pFunc = cmdToggleHeadingFolding;
 
-    // [10] separator
-    g_funcItems[kHeadingFoldingIndex + 1]._pFunc = nullptr;
+    // [10] Smooth Scrolling in Preview — animated wheel scrolling in the preview panel
+    // (Chromium --enable-smooth-scrolling, applied via a webview restart;
+    // persisted in INI, default on).
+    wcscpy_s(g_funcItems[kSmoothScrollingIndex]._itemName, L"Smooth Scrolling in Preview");
+    g_funcItems[kSmoothScrollingIndex]._pFunc = cmdToggleSmoothScrolling;
 
-    // [11] About
-    wcscpy_s(g_funcItems[kHeadingFoldingIndex + 2]._itemName, L"About");
-    g_funcItems[kHeadingFoldingIndex + 2]._pFunc = cmdAbout;
+    // [11] Reader Mode — floating borderless preview window (§10; Esc re-docks).
+    wcscpy_s(g_funcItems[kReaderModeIndex]._itemName, L"Reader Mode");
+    g_funcItems[kReaderModeIndex]._pFunc = cmdToggleReaderMode;
+
+    // [12] Focus Mode — caret stays vertically centered (§10 typewriter).
+    wcscpy_s(g_funcItems[kFocusModeIndex]._itemName, L"Focus Mode");
+    g_funcItems[kFocusModeIndex]._pFunc = cmdToggleFocusMode;
+
+    // [13] Status Bar — statistics strip at the bottom of the preview panel.
+    wcscpy_s(g_funcItems[kStatusBarIndex]._itemName, L"Status Bar");
+    g_funcItems[kStatusBarIndex]._pFunc = cmdToggleStatusBar;
+
+    // [14] Table of Contents — heading map in the preview panel.
+    wcscpy_s(g_funcItems[kTocIndex]._itemName, L"Table of Contents");
+    g_funcItems[kTocIndex]._pFunc = cmdToggleToc;
+
+    // [15] separator
+    g_funcItems[kTocIndex + 1]._pFunc = nullptr;
+
+    // [16] About
+    wcscpy_s(g_funcItems[kTocIndex + 2]._itemName, L"About");
+    g_funcItems[kTocIndex + 2]._pFunc = cmdAbout;
 }
 
 void cmdTogglePreview() {
@@ -206,8 +293,14 @@ void cmdTogglePreview() {
         render::showPanel(show);
         // showPanel persists the visibility to the INI (lazy registration on
         // the next start prevents reopening a hidden panel).
+        // MDN: review2-flash P1 — read the state AFTER showPanel: a FAILED
+        // creation (no WebView2/loader) leaves the panel hidden while the
+        // requested `show` would light the checkmark for a dead panel.
         npp::nppSend(NPPM_SETMENUITEMCHECK, funcItems()[kTogglePreviewIndex]._cmdID,
-                     show ? TRUE : FALSE);
+                     render::isPanelVisible() ? TRUE : FALSE);
+        // MDN: the ButtonBar's Show Preview Panel button shows the state too
+        // (the bar is destroyed when the panel hides — refresh is a no-op then).
+        render::refreshButtonBar();
     } catch (...) {
         utils::Log::error("cmdTogglePreview: exception swallowed");
     }
@@ -305,6 +398,23 @@ void cmdToggleHeadingFolding() {
     }
 }
 
+void cmdToggleSmoothScrolling() {
+    try {
+        settings::currentMutable().smoothScrollingEnabled =
+            !settings::currentMutable().smoothScrollingEnabled;
+        settings::save();
+        updateSmoothScrollingMenuCheck();
+        utils::Log::info(std::string("smooth scrolling ") +
+                         (settings::current().smoothScrollingEnabled ? "enabled" : "disabled"));
+        // MDN: browser switches are environment-creation options — apply the
+        // change by restarting the preview webview (the panel window and its
+        // docking state stay; the pipeline re-pushes the current document).
+        render::restartPreviewWebview(); // return value mirrors the settings toggle
+    } catch (...) {
+        utils::Log::error("cmdToggleSmoothScrolling: exception swallowed");
+    }
+}
+
 void cmdPasteAsMarkdown() {
     // Clipboard + Scintilla integration lives in edit/paste_command.cpp; the
     // command is gated to Markdown buffers and runs in one undo action there.
@@ -312,6 +422,78 @@ void cmdPasteAsMarkdown() {
         edit::cmdPasteAsMarkdown();
     } catch (...) {
         utils::Log::error("cmdPasteAsMarkdown: exception swallowed");
+    }
+}
+
+void cmdToggleReaderMode() {
+    // MDN: §10 Reader Mode — re-parent the preview into a floating
+    // borderless window (hiding the N++ editor is not possible, the floating
+    // window is the agreed adaptation). Esc re-docks.
+    try {
+        // MDN: review2-flash P1 — flip the setting ONLY on success. An
+        // enterReaderMode failure (panel absent / WebView2 not ready) used
+        // to leave readerModeEnabled=true in the INI while no window
+        // existed: the menu showed a checkmark, the ButtonBar predicate
+        // (readerWindowActive) showed off, and the next toggle re-entered
+        // instead of exiting.
+        if (settings::current().readerModeEnabled) {
+            render::exitReaderMode();
+            // exitReaderMode itself clears+saves the setting and fires the
+            // exit callback (updateReaderModeMenuCheck + ButtonBar repaint).
+        } else if (render::enterReaderMode()) {
+            settings::currentMutable().readerModeEnabled = true;
+            settings::save();
+        }
+        updateReaderModeMenuCheck();
+        utils::Log::info(std::string("reader mode ") +
+                         (settings::current().readerModeEnabled ? "enabled" : "disabled"));
+    } catch (...) {
+        utils::Log::error("cmdToggleReaderMode: exception swallowed");
+    }
+}
+
+void cmdToggleFocusMode() {
+    // MDN: §10 Focus Mode — typewriter scrolling: the caret stays vertically
+    // centered via SCI_SETYCARETPOLICY (StackEdit focus coefficient 1 vs
+    // the usual 0.15).
+    try {
+        settings::currentMutable().focusModeEnabled =
+            !settings::currentMutable().focusModeEnabled;
+        settings::save();
+        render::applyFocusMode(settings::current().focusModeEnabled);
+        updateFocusModeMenuCheck();
+        utils::Log::info(std::string("focus mode ") +
+                         (settings::current().focusModeEnabled ? "enabled" : "disabled"));
+    } catch (...) {
+        utils::Log::error("cmdToggleFocusMode: exception swallowed");
+    }
+}
+
+void cmdToggleStatusBar() {
+    // MDN: §10 — statistics strip at the bottom of the preview panel.
+    try {
+        settings::currentMutable().statusBarEnabled =
+            !settings::currentMutable().statusBarEnabled;
+        settings::save();
+        updateStatusBarMenuCheck();
+        utils::Log::info(std::string("status bar ") +
+                         (settings::current().statusBarEnabled ? "shown" : "hidden"));
+    } catch (...) {
+        utils::Log::error("cmdToggleStatusBar: exception swallowed");
+    }
+}
+
+void cmdToggleToc() {
+    // MDN: §10 — TOC heading map inside the preview panel.
+    try {
+        settings::currentMutable().tocEnabled =
+            !settings::currentMutable().tocEnabled;
+        settings::save();
+        updateTocMenuCheck();
+        utils::Log::info(std::string("table of contents ") +
+                         (settings::current().tocEnabled ? "shown" : "hidden"));
+    } catch (...) {
+        utils::Log::error("cmdToggleToc: exception swallowed");
     }
 }
 
@@ -357,6 +539,18 @@ void cmdExportHtml() {
         }
         const std::wstring savePath = fileBuffer;
         utils::Log::info("export: selected " + utils::wideToUtf8(savePath));
+        // MDN: Fix 5 (review-flash-6 major) — refuse the export when the
+        // active buffer failed the pipeline's encoding gates: the preview is
+        // showing the encoding notice, and exporting would write the notice
+        // text as a standalone "document" (misleading at best).
+        if (!render::contentPipelineContentAvailable()) {
+            utils::Log::warn("export: buffer is not renderable (encoding notice)");
+            MessageBoxW(npp::g_nppData._nppHandle,
+                        L"This document cannot be exported: it is not valid UTF-8.\n"
+                        L"Convert the file (Encoding \x2192 Convert to UTF-8), save, and retry.",
+                        L"MarkdownNative", MB_OK | MB_ICONWARNING);
+            return;
+        }
         // MDN: render the latest buffer text first: the C++ 10 ms debounce may
         // still be pending, and the preview pauses >2 MB documents until an
         // on-demand render — export must always capture the current content.
@@ -381,6 +575,19 @@ void cmdPrint() {
         }
         // MDN: same as export — make sure the current buffer text is rendered
         // before the dialog opens.
+        // MDN: Fix 5 (review-flash-6 major) — print waits for the next
+        // sectionsChanged to open the dialog; the notice path never emits
+        // one, so the flag would survive until some OTHER UTF-8 buffer
+        // renders (printing the wrong document) or never fire. Refuse here
+        // while the active buffer is not renderable.
+        if (!render::contentPipelineContentAvailable()) {
+            utils::Log::warn("print: buffer is not renderable (encoding notice)");
+            MessageBoxW(npp::g_nppData._nppHandle,
+                        L"This document cannot be printed: it is not valid UTF-8.\n"
+                        L"Convert the file (Encoding \x2192 Convert to UTF-8), save, and retry.",
+                        L"MarkdownNative", MB_OK | MB_ICONWARNING);
+            return;
+        }
         render::contentPipelineRenderOnDemand();
         if (!render::printPreview()) {
             utils::Log::warn("print: preview is not ready; dialog not shown");
@@ -445,6 +652,9 @@ extern "C" __declspec(dllexport) void beNotified(SCNotification* notify) {
         switch (notify->nmhdr.code) {
         case NPPN_READY: {
             // Real initialization (DllMain stays minimal).
+            // MDN: review2-flash P2 — reader/focus/status-bar/TOC all load
+            // from INI here (settings::load above); their runtime pieces are
+            // re-applied below, so a restart preserves the persisted UI.
             const std::wstring cfgDir = mn::npp::pluginConfigDir();
             mn::settings::load(cfgDir);
             // MDN: log is off by default in Release; opt-in
@@ -462,10 +672,33 @@ extern "C" __declspec(dllexport) void beNotified(SCNotification* notify) {
             // the container (viewDockedWidget → doDialog(), willBeShown=true
             // default) regardless of config.xml isVisible="no". Fix: create
             // the panel at startup only when our own INI flag says it was
-            // visible; otherwise the first Toggle Preview registers it.
+            // visible; otherwise the first Show Preview Panel registers it.
             if (mn::settings::current().previewPanelVisible) {
                 mn::render::createPanel();
             }
+            // MDN: §10 — Focus Mode is a caret policy, not a window: it must
+            // be re-applied on startup (the setting survived the restart,
+            // the policy did not).
+            if (mn::settings::current().focusModeEnabled) {
+                mn::render::applyFocusMode(true);
+            }
+            // MDN: review-ergo P1 (state sync) — Reader Mode is also a
+            // runtime state that does not survive a restart: the INI setting
+            // alone must not leave the checkmark ON while no floating
+            // window exists. Startup policy: a persisted readerModeEnabled
+            // is DOWNGRADED to docked (a floating window popping up over the
+            // workspace on every start would be hostile); the menu check
+            // reflects the actual state afterwards.
+            if (mn::settings::currentMutable().readerModeEnabled) {
+                mn::settings::currentMutable().readerModeEnabled = false;
+                mn::settings::save();
+            }
+            // MDN: review2-flash P1 — every render-layer exit path (Esc in
+            // the webview, reader WM_CLOSE, webview restart, shutdown)
+            // funnels into exitReaderMode; this callback keeps the menu
+            // checkmark and the ButtonBar in sync with the window state.
+            mn::render::setReaderExitCallback(
+                [] { mn::main::updateReaderModeMenuCheck(); });
             mn::render::contentPipelineStart();
             // MDN: subscribe to SCN_MODIFIED with insert/delete flags —
             // N++ forwards only a subset by default.
@@ -543,6 +776,12 @@ extern "C" __declspec(dllexport) void beNotified(SCNotification* notify) {
             // buffer's HTML on screen).
             mn::render::contentPipelineOnBufferActivated();
             mn::render::contentPipelinePushDocument(true);
+            // MDN: review-ergo P1 (state sync) — the Y caret policy lives
+            // on the Scintilla HWND, which is per-view and can be re-created
+            // by N++ (split views, file reloads): re-assert Focus Mode on
+            // every buffer activation so a policy reset is invisible.
+            mn::render::applyFocusMode(
+                mn::settings::current().focusModeEnabled);
             if (mn::main::featureActiveForActiveBufferPublic()) {
                 mn::highlight::setHighlightEnabled(true);
                 mn::highlight::restyleDocument();
@@ -617,6 +856,10 @@ extern "C" __declspec(dllexport) void beNotified(SCNotification* notify) {
             // instead (content_pipeline.cpp timerProc → scrollSyncOnEditorScroll).
             break;
         case NPPN_SHUTDOWN:
+            // MDN: §10 — the reader window outlives the panel's WM_DESTROY
+            // path when it was never re-docked; close it explicitly first
+            // (it owns a top-level window on the N++ owner).
+            mn::render::exitReaderMode();
             mn::render::contentPipelineStop();
             mn::render::destroyPanel();
             mn::utils::Log::shutdown();

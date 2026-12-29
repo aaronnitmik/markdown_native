@@ -28,6 +28,22 @@ struct Settings {
     // sections). Default ON; when turned off the fold levels are reset and the
     // fold margin is hidden again.
     bool headingFoldingEnabled = true;
+    // Smooth scrolling in the preview panel: passed to the WebView2
+    // environment as --enable-smooth-scrolling (Chromium's animated wheel
+    // scrolling). Read ONCE at environment creation; toggling at runtime
+    // restarts the preview webview (a new environment is required).
+    bool smoothScrollingEnabled = true;
+    // MDN: §10 view-mode switches (ButtonBar + menu, StackEdit equivalents).
+    // Reader Mode re-parents the preview into a floating borderless window.
+    bool readerModeEnabled = false;
+    // Focus Mode keeps the caret vertically centered via
+    // SCI_SETYCARETPOLICY (StackEdit focus/typewriter scrolling).
+    bool focusModeEnabled = false;
+    // Status bar strip at the bottom of the preview panel (Markdown/HTML
+    // statistics). §10: 20px, hidden when off.
+    bool statusBarEnabled = true;
+    // Table of contents side map in the preview panel (§10 TOC toggle).
+    bool tocEnabled = true;
 };
 
 // Loads the INI (defaults when missing/corrupt). Call once on NPPN_READY

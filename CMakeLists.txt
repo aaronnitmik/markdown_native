@@ -68,12 +68,17 @@ add_library(MarkdownNative SHARED
     src/main/plugin.cpp
     src/npp/npp_plugin_api.cpp
     src/npp/doc_manager.cpp
+    src/render/button_bar.cpp
     src/render/content_pipeline.cpp
     src/render/export_html.cpp
     src/render/external_launch.cpp
     src/render/link_click.cpp
+    src/render/reader_window.cpp
     src/render/preview_panel.cpp
+    src/render/smooth_scrolling.cpp
     src/render/scroll_sync.cpp
+    src/render/status_bar.cpp
+    src/render/toc_panel.cpp
     src/render/show_notice.cpp
     src/render/task_toggle.cpp
     src/render/task_toggle_command.cpp
@@ -91,6 +96,7 @@ add_library(MarkdownNative SHARED
     src/utils/log.cpp
     src/utils/debounce.cpp
     src/utils/url_safety.cpp
+    src/utils/dpi.cpp
     src/markdown/section_split.cpp
     src/markdown/heading_folding.cpp)
 
@@ -177,6 +183,7 @@ add_library(mdn_core STATIC
     src/utils/log.cpp
     src/utils/debounce.cpp
     src/utils/url_safety.cpp
+    src/utils/dpi.cpp
     src/markdown/section_split.cpp
     src/markdown/heading_folding.cpp
     src/settings/settings_store.cpp
@@ -185,6 +192,7 @@ add_library(mdn_core STATIC
     src/edit/table_format.cpp
     src/render/export_html.cpp
     src/render/link_click.cpp
+    src/render/smooth_scrolling.cpp
     src/render/show_notice.cpp
     src/render/task_toggle.cpp)
 target_include_directories(mdn_core PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/src)

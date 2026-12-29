@@ -19,7 +19,14 @@ void cmdFormatTable();
 void cmdExportHtml();
 void cmdPrint();
 void cmdToggleHeadingFolding();
+void cmdToggleSmoothScrolling();
 void cmdAbout();
+
+// MDN: §10 view-mode commands (ButtonBar + menu; StackEdit ButtonBar set).
+void cmdToggleReaderMode();
+void cmdToggleFocusMode();
+void cmdToggleStatusBar();
+void cmdToggleToc();
 
 // FuncItem array shared with getFuncsArray; lives for the plugin lifetime.
 FuncItem* funcItems();
@@ -33,8 +40,8 @@ int togglePreviewFuncIndex();
 // every buffer; this only gates the source highlighting.
 bool featureActiveForActiveBufferPublic();
 
-// Refresh the menu checkmarks (Enable for Current File / Synchronize Scrolling
-// / Auto-show Preview) after a settings or buffer change.
+// Refresh the menu checkmarks (Highlight Markdown in This File / Synchronized
+// Scrolling / Show Preview Automatically) after a settings or buffer change.
 void updateMenuChecksPublic();
 
 // Backlog P1.3: show the preview panel when a Markdown buffer is activated

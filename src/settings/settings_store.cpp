@@ -20,6 +20,11 @@ constexpr wchar_t kKeyPreviewPanelVisible[] = L"PreviewPanelVisible";
 constexpr wchar_t kKeyLogEnabled[] = L"LogEnabled";
 constexpr wchar_t kKeyAutoShowPreview[] = L"AutoShowPreview";
 constexpr wchar_t kKeyHeadingFolding[] = L"HeadingFolding";
+constexpr wchar_t kKeySmoothScrolling[] = L"SmoothScrolling";
+constexpr wchar_t kKeyReaderMode[] = L"ReaderMode";
+constexpr wchar_t kKeyFocusMode[] = L"FocusMode";
+constexpr wchar_t kKeyStatusBar[] = L"StatusBar";
+constexpr wchar_t kKeyToc[] = L"Toc";
 
 std::wstring g_iniPath;
 Settings g_settings;
@@ -73,7 +78,8 @@ void load(const std::wstring& configDir) {
     g_settings.scrollSyncEnabled =
         GetPrivateProfileIntW(kSectionSettings, kKeyScrollSync, 1, g_iniPath.c_str()) != 0;
     g_settings.previewPanelVisible =
-        GetPrivateProfileIntW(kSectionSettings, kKeyPreviewPanelVisible, 1, g_iniPath.c_str()) != 0;
+        GetPrivateProfileIntW(kSectionSettings, kKeyPreviewPanelVisible, 1,
+                              g_iniPath.c_str()) != 0;
     // MDN: log defaults to OFF in Release; opt-in via INI.
     g_settings.logEnabled =
         GetPrivateProfileIntW(kSectionSettings, kKeyLogEnabled, 0, g_iniPath.c_str()) != 0;
@@ -83,6 +89,20 @@ void load(const std::wstring& configDir) {
     // MDN: backlog P1.2 — heading folding defaults to ON.
     g_settings.headingFoldingEnabled =
         GetPrivateProfileIntW(kSectionSettings, kKeyHeadingFolding, 1, g_iniPath.c_str()) != 0;
+    // MDN: smooth preview wheel scrolling defaults to ON (native feel);
+    // opt-out for users who prefer discrete line jumps.
+    g_settings.smoothScrollingEnabled =
+        GetPrivateProfileIntW(kSectionSettings, kKeySmoothScrolling, 1, g_iniPath.c_str()) != 0;
+    // MDN: §10 view-mode switches — defaults follow StackEdit (reader and
+    // focus off; status bar and TOC visible).
+    g_settings.readerModeEnabled =
+        GetPrivateProfileIntW(kSectionSettings, kKeyReaderMode, 0, g_iniPath.c_str()) != 0;
+    g_settings.focusModeEnabled =
+        GetPrivateProfileIntW(kSectionSettings, kKeyFocusMode, 0, g_iniPath.c_str()) != 0;
+    g_settings.statusBarEnabled =
+        GetPrivateProfileIntW(kSectionSettings, kKeyStatusBar, 1, g_iniPath.c_str()) != 0;
+    g_settings.tocEnabled =
+        GetPrivateProfileIntW(kSectionSettings, kKeyToc, 1, g_iniPath.c_str()) != 0;
 
     // [PerFile]: "path=0/1" lines. NamesList returns "key1\0key2\0...\0\0".
     const std::vector<wchar_t> names = readPerFileSection();
@@ -117,6 +137,21 @@ void save() {
                                g_iniPath.c_str());
     WritePrivateProfileStringW(kSectionSettings, kKeyHeadingFolding,
                                g_settings.headingFoldingEnabled ? L"1" : L"0",
+                               g_iniPath.c_str());
+    WritePrivateProfileStringW(kSectionSettings, kKeySmoothScrolling,
+                               g_settings.smoothScrollingEnabled ? L"1" : L"0",
+                               g_iniPath.c_str());
+    WritePrivateProfileStringW(kSectionSettings, kKeyReaderMode,
+                               g_settings.readerModeEnabled ? L"1" : L"0",
+                               g_iniPath.c_str());
+    WritePrivateProfileStringW(kSectionSettings, kKeyFocusMode,
+                               g_settings.focusModeEnabled ? L"1" : L"0",
+                               g_iniPath.c_str());
+    WritePrivateProfileStringW(kSectionSettings, kKeyStatusBar,
+                               g_settings.statusBarEnabled ? L"1" : L"0",
+                               g_iniPath.c_str());
+    WritePrivateProfileStringW(kSectionSettings, kKeyToc,
+                               g_settings.tocEnabled ? L"1" : L"0",
                                g_iniPath.c_str());
     // Rewrite the whole [PerFile] section.
     WritePrivateProfileStringW(kSectionPerFile, nullptr, nullptr, g_iniPath.c_str());
