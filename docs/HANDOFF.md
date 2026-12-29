@@ -1,15 +1,107 @@
 # Handoff: MarkdownNative 0.7.0 (audit fixes in progress)
 
-Дата последнего обновления: 2026-12-28 12:25 (Europe/Moscow).
+Дата последнего обновления: 2026-12-29 11:56 (Europe/Moscow).
 Этот файл — краткая точка восстановления состояния для продолжения работы
 после потери контекста. Читай его вместе с AGENTS.md до начала действий.
 
+## Разбор ревью m14080 «review2-flash» (2026-12-29, НЕЗАКОММИЧЕНО)
+
+Полный проход по замечаниям ревью (P0/P1/P2). Все фиксы собраны, проверены
+и задеплоены; детали контекста — в сжатых блоках b195–b200 этой сессии.
+
+Изменённые файлы (сводно): `src/render/button_bar.{h,cpp}` (клавиатурная
+доступность, DPICHANGED, GDI-кэш в paint, аккумуляция wheel-дельт,
+tooltip-имена = имена пунктов меню), `src/render/toc_panel.{h,cpp}`
+(wheel-аккумуляция, удалён пустой `retargetTocSourceLines`),
+`src/render/reader_window.cpp` (DPI-скейл минимума 320x240, include dpi.h),
+`src/render/webview2_controller.cpp` + `section_split.cpp` +
+`html_to_markdown.cpp` + `table_format.cpp` + `settings_store.cpp` +
+`str.cpp` + `url_safety.cpp` + `external_launch.cpp` +
+`content_pipeline.cpp` (строки >100 колонок, 19 мест).
+
+Проверки: x64-debug/x64-release/x86-debug/x86-release — BUILD OK без
+предупреждений; ctest 194/194 (x64-debug и x86-debug). Деплой Release
+в Program Files (UAC-диалог показан и принят; прямой Copy-Item даёт
+Access denied). Живая проверка: см. Unreleased в CHANGELOG — бюджет
+renderMs=8 rttMs=9, инкрементальная печать renderMs=1, GDI/USER стабильны
+(330→335→333 за серию скроллов и печати). Пиксельная верификация превью
+через PrintWindow НЕВОЗМОЖНА для WebView2 (GPU-композитинг): подтверждение
+рендера — лог sectionsChanged + высоты секций; окно
+Chrome_RenderWidgetHostHWND живо и видно.
+
+Осталось: (1) коммит правок ревью; (2) x86-живая проверка (сборка+ctest
+зелёные); (3) /analyze не запускался; (4) полный ручной чек-лист
+docs/checklists/manual.md.
+
 ## Текущее состояние Git
 
-- Ветка: `main`, HEAD `ce556df` (2026-12-28, запушен в origin).
-- Рабочее дерево: HANDOFF.md — этот апдейт.
+- Ветка: `main`, HEAD `266c049` (2026-12-28, запушен в origin).
+- Рабочее дерево: НЕЗАКОММИЧЕНЫ правки smooth scrolling + strict UTF-8
+  gate (см. «Smooth scrolling + UTF-8 валидация» ниже) и этот апдейт
+  HANDOFF. Новых зависимостей нет.
 
-## Очистка orphaned/temp (2026-12-28 03:24)
+## Smooth scrolling + UTF-8 валидация (2026-12-29, НЕЗАКОММИЧЕНО)
+
+Две фичи в рабочем дереве (сборка и деплой выполнены, живая проверка OK):
+
+1. **Smooth wheel scrolling в превью** (меню *Plugins → MarkdownNative →
+   Smooth Scrolling*, default on): Chromium-свитч `--enable-smooth-scrolling`
+   через WebView2 environment options. Свитчи фиксируются при создании
+   environment, поэтому toggle перезапускает webview на месте (панель
+   сохраняет docking state, документ перерендеривается автоматически).
+   Контракт scroll-sync (§5: мгновенный `window.scrollTo` + анимация
+   только от пользовательского wheel) не меняется.
+   - Новый файл `src/render/smooth_scrolling.cpp` — чистая функция
+     `browserArgumentsForSmoothScrolling` (без WebView2), включена и в
+     `mdn_core`, и в `MarkdownNative` (CMake), чтобы LNK2019 в mdn_tests
+     не возникал.
+2. **Strict UTF-8 gate**: буфер с невалидными UTF-8 последовательностями
+   (raw bytes в 65001-буфере) больше не доходит до превью. Ленивый
+   `utf8ToWide` давал U+FFFD (3 байта) на каждый битый байт — все
+   протокольные оффсеты уплывали на 2 байта/байт, клик по чекбоксу
+   task-list правил НЕВЕРНЫЙ маркер (проверено живьём: клик по первому
+   чекбоксу переключал второй). Теперь `utils::isValidUtf8` (общий с
+   paste-командой) гейтит пайплайн и показывает encoding-notice; raw
+   bytes «Paste as Markdown» тоже гейтятся.
+   - `preview/src/main.js`: редактирование «вживую» проверено — но
+     см. ниже замечание про ограничение модели (main.js — не core).
+
+Сборка: ВСЕ 4 пресета (win-{x64,x86}-{debug,release}) зелёные, без
+предупреждений. ctest 194/194 в каждом (включая новые
+`SmoothScrolling.SettingDefaultsToOn`, `SmoothScrolling.BrowserArgumentsMapping`,
+`SmoothScrolling.IniRoundTrip`, strict-UTF-8 тесты в test_str.cpp).
+
+Деплой в Program Files (0.6.11.0 = .rc/CHANGELOG, расхождений нет) через
+`Start-Process -Verb RunAs` (UAC подтверждён владельцем; прямой Copy-Item
+даёт Access denied — BUILTIN\Users = ReadAndExecute). Бандл: boot.js
+1439 / index.html 5127 / mdn-preview.js 174806 байт.
+
+Живая проверка (N++ PID 71856, -nosession, Invoke-CimMethod):
+- Лог: loader loaded → panel created → pipeline started → page ready →
+  sectionsChanged; ошибок нет.
+- `build\smoke_smooth.md` (# Smoke + 2 task + bold/italic):
+  sectionsChanged height=193, TOC slug=smoke, WYSIWYG budget renderMs=8
+  rttMs=8 — внутри ≤100 мс.
+- Интерактивный клик по чекбоксу task-list: `taskToggle: marker at byte
+  26 -> [ ]` в логе 00:25:44 (M4-путь работает end-to-end).
+- Пиксельная проверка `build\panel_smoke.png` (PrintWindow панели,
+  825x887): строки текста на местах заголовка (y=72–87) и списка
+  (y=223–231), фон светлый; панель visible, WebView2-окна живы.
+- Хендлы стабильны (565→562 за 5 с), утечек не видно.
+
+НЕ проверено живьём: (1) UI-клик toggle Smooth Scrolling (рестарт
+webview на месте — требуется человек: панель сохраняет позицию докинга и
+перерисовывает документ); (2) x86-живая проверка (сборка+ctest зелёные);
+(3) полный ручной чек-лист docs/checklists/manual.md.
+
+Замечание по модели: этот заголовок — в `preview/src/main.js`. После
+устранения mojibake-бага был добавлен «правильный» интерфейсный текст в
+main.js (encoding-notice), но ЭТОТ конкретный заметка о «main.js — не
+core» — в CHANGELOG под Unreleased задокументирована как «encoding
+notice»; живая проверка невалидного UTF-8 буфера не выполнялась (нет
+проверяемого кейса под рукой; гейт покрыт unit-тестами test_str.cpp).
+
+
 
 - **boot.js был orphaned** (коммит `2940a5d`, запушен): index.html грузит
   его, но файл жил только в gitignored resources/preview/ — esbuild его
@@ -924,6 +1016,65 @@ x86-debug / x86-release — ctest **190/190**, `/W4` без предупрежд
   + `align` из `text-align` маркеров; санитайзер и экспорт сохраняют оба;
   golden `table_align.md` + 8 юнит-тестов.
 
+## Финальное ревью Fix 5 (review-flash-6) и его закрытие (2026-12-28 15:45)
+
+Вердикт review-flash-6 (DeepSeek-v4.1-Flash, слепое ревью Fix 5):
+**REQUEST CHANGES** — 1 блокер, 1 major, 2 minor/note. Все пункты закрыты.
+
+- **[BLOCKER] Битый UTF-8 в UTF-8-буфере**: гейт проверял только
+  `SCI_GETCODEPAGE==65001`, но не валидность байтов. `utf8ToWide` при
+  невалидной последовательности деградирует в U+FFFD (3 байта UTF-8), JS
+  считает оффсеты по декодированному тексту → дрейф 2 байта на битый байт →
+  клик по первому чекбоксу правит ВТОРОЙ (воспроизведено пробой ревьюера:
+  `# H\n\n\xFF\xFF\n- [ ] [ ] x\n`, raw offset 10 → JS reports 14).
+  Пути достижения: paste last-resort `return std::string(bytes)`
+  (paste_command.cpp), система с CP_ACP=65001, сторонние вставки.
+  **Фикс**: `utils::isValidUtf8` (строгий MB_ERR_INVALID_CHARS, вынесен из
+  paste_command в общий utils/str); `pushTextToPreview` при невалидном
+  тексте → encoding notice (тот же канал, отдельный лог «not valid UTF-8
+  (raw invalid bytes)»). Тест: `Str.IsValidUtf8Gate` (8 кейсов, включая
+  байтовую пробу ревьюера). Живая проверка эвристики N++: файл с битыми
+  байтами открывается как cp=0 (ANSI) даже с BOM — штатный путь открытия
+  ловится старым cp-гейтом; новый гейт закрывает оставшиеся пути.
+- **[MAJOR] Print/Export на notice-документе**: `cmdPrint` ставил
+  `g_printPending=true`, notice не шлёт `sectionsChanged` → флаг срабатывал
+  на следующем рендере ЧУЖОГО буфера (диалог печати не того документа) или
+  никогда; `cmdExportHtml` писал текст notice как «документ».
+  **Фикс**: `contentPipelineContentAvailable()` (чистая проверка гейтов
+  активного буфера) — обе команды отказывают с MessageBox «not valid UTF-8,
+  Convert...»; JS `exportCurrentDocument` дополнительно refuses при
+  `state.noticeEl` (гонка с pending push).
+- **[MINOR] Дубль notice после webview recovery**:
+  `contentPipelineOnPageReady` флашит `g_pendingJson` (notice), потом
+  re-push пересобирает notice из живого буфера → двойная отправка.
+  **Фикс**: `g_pendingJson.clear()` в ветке `g_repushOnReady`.
+- **[NOTE] Не фиксировалось (осознанно)**: BOM — N++ срезает при загрузке
+  (Utf8_16_Read), штатный путь безопасен; ручной ввод U+FEFF mid-file в
+  markdown-it 8.4.1 не срезается (заголовок не распознаётся) — NOTE на
+  устойчивость; taskToggle без bufferId (зависший клик из другого буфера
+  может флипнуть маркер по совпавшему оффсету) — пре-существующее, в
+  backlog; `window.mdnPreviewStatus` из boot.js нигде не вызывается
+  (статус-бар `#mdn-status` не обновляется) — пре-существующее, backlog.
+
+**Верификация**: x64-debug / x64-release / x86-debug / x86-release —
+ctest **191/191** (+1 `Str.IsValidUtf8Gate`), `/W4` чисто; `npm test` 91/91;
+бандл пересобран (маркер guard в mdn-preview.js:26).
+
+**Деплой (§14)**: Program Files — DLL 594432 байт (15:24:25) + бандл
+EBD93D5A… (хеш совпал с рабочим); .npp-portable — то же. Попутно найден и
+починен баг `scripts/dev_install.ps1`: `Copy-Item` каталога в СУЩЕСТВУЮЩИЙ
+`preview` клал бандл в `preview\preview\...` и оставлял stale-файлы — теперь
+копируется содержимое; артефакт `preview\preview` в Program Files удалён.
+Живой smoke основной установки: «Main install smoke» → рендер 8 мс, TOC OK;
+портативка: ANSI-файл → cp-гейт → notice (по логу), валидный UTF-8 →
+рендер 32 мс. UAC-диалоги дважды отменялись, третий/четвёртый подтверждены.
+
+**Итоговое дерево**: `preview/src/main.js`, `scripts/dev_install.ps1`,
+`src/edit/paste_command.cpp`, `src/main/plugin.cpp`,
+`src/render/content_pipeline.{h,cpp}`, `src/utils/str.{h,cpp}`,
+`tests/cpp/test_str.cpp` — модифицированы; CHANGELOG Unreleased +3 записи.
+Коммит после этого обновления HANDOFF.
+
 Ревью-статус на 12:10: Fix 3 — APPROVE (flash-3, фаззинг 200K split /
 20K документов); Fix 5 — APPROVE (ergo-5 финальный); Fix 4 v3 — отправлен
 на повторное ревью flash-3 (m11668); Fix 2 — отправлен flash-2 (m11625,
@@ -980,6 +1131,36 @@ DOM-шима (сценариев перестановок в тестах нет
 `cfHtmlToUtf8`/`decodeFragmentBytes` (paste-путь).
 
 ## Дальнейшие действия
+
+## В работе: плавный скроллинг превью (2026-12-28 17:41)
+
+Требование владельца (m12198): плавный скролл превью через флаг браузера с
+отключением в меню плагина; готовый код — на слепое кросс-ревью двум моделям,
+несколько итераций, затем подробный отчёт.
+
+Реализовано в рабочем дереве (не закоммичено, поверх незакоммиченных
+Fix 1–8 / audit-остатков — коммит по-прежнему отложен владельцем):
+
+- `Settings.smoothScrollingEnabled` (INI `[Settings] SmoothScrolling`,
+  default ON) — settings_store.{h,cpp}.
+- WebView2 environment options: `CoreWebView2EnvironmentOptions` (ComPtr —
+  создание асинхронное) с `--enable-smooth-scrolling` /
+  `--disable-smooth-scrolling` по настройке; оба флага явные, чтобы меню
+  всегда побеждало OS-настройку анимации; держится в
+  `g_environmentOptions`, Reset в destroyWebview2 — webview2_controller.cpp.
+- `restartPreviewWebview()` (preview_panel.cpp): destroyWebview2 +
+  сброс флагов (webviewReady/pageReady/initFailReason/pendingExport/
+  printPending) + contentPipelineOnWebviewFailed() + tryInitWebview2();
+  панель и докинг не трогаются, документ перепушится после boot.
+- Меню: пункт 10 «Smooth Scrolling» (check), `cmdToggleSmoothScrolling`,
+  kFuncCount 12→13, About сдвинут на индекс 12 — plugin.{h,cpp}.
+- Тест: `TEST(SmoothScrolling, SettingDefaultsToOn)` — test_auto_show.cpp.
+- CHANGELOG: запись Added (smooth wheel scrolling via Chromium switch).
+
+Проверено: сборка всех 4 пресетов без warnings, ctest 192/192 на всех
+четырёх. Дальше: слепое кросс-ревью (review-ergo + review-flash, итерации
+до APPROVE), после вердиктов — деплой Program Files + .npp-portable,
+живой smoke (вкл/выкл тумблера), отчёт владельцу.
 
 1. ~~Аудит-фиксы XSS / WebView2 race / taskToggle / дубликаты якорей~~ —
    сделано (Fix 1–8, см. раздел «Аудит-фиксы 0.7.0: итоговое состояние»),

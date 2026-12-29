@@ -28,9 +28,16 @@ Open **Plugins → MarkdownNative** to access these commands:
 
 | Command | Default shortcut | Effect |
 | --- | --- | --- |
-| Toggle Preview | Ctrl+Alt+P | Show or hide the preview. Notepad++ remembers the choice across restarts. |
-| Enable for Current File | Ctrl+Alt+M | Override automatic source highlighting for this file, independently of the preview. |
-| Synchronize Scrolling | — | Switch between linked and independent scrolling. |
+| Show Preview Panel | Ctrl+Alt+P | Show or hide the preview. Notepad++ remembers the choice across restarts. |
+| Highlight Markdown in This File | Ctrl+Alt+M | Override automatic source highlighting for this file, independently of the preview. |
+| Synchronized Scrolling | — | Switch between linked and independent scrolling. |
+| Paste HTML as Markdown | — | Insert clipboard HTML converted to Markdown. |
+| Show Preview Automatically | — | Open the panel whenever a Markdown file becomes active. |
+| Format Markdown Table | — | Align the columns and padding of the GFM table under the caret. |
+| Export as HTML... | — | Save the current render as a standalone HTML file. |
+| Print Rendered Document... | — | Print the rendered document via the system print dialog. |
+| Fold by Headings | — | Collapse document sections by heading in the editor. |
+| Smooth Scrolling in Preview | — | Animated wheel scrolling in the preview panel. |
 | About | — | Show the installed plugin version. |
 
 Source highlighting is automatic for `.md`, `.markdown`, `.mdown` and `.mkd`
